@@ -10,11 +10,10 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT/"tooling/runtime"),str(ROOT/"skills/wewo-qa-case-designer/scripts"),str(ROOT/"skills/wewo-qa-case-executor/scripts"),str(ROOT/"tests")]
 from artifact_factory import artifact_set, execution_set, write_json, seal_synthetic_cases, seal_synthetic_profile
 from artifact_tools import ValidationFailure, sha256_file, validate_results_file
-from case_workbook import render_case_workbooks, read_case_workbook, import_case_workbooks, validate_case_workbooks
-from design_context import validate_design_context_data
+from case_workbook import render_case_workbooks, import_case_workbooks, validate_case_workbooks
 from deliverables import validate_delivery
 from question_workbook import render_workbook
-from native_execution import execute, native_tests
+from native_execution import execute
 from render_execution_report import automatic_gate, render_report
 from render_test_points_xmind import render_xmind_bytes
 from openpyxl import load_workbook
@@ -28,7 +27,7 @@ class DeliveryTests(unittest.TestCase):
         self.context,self.points,self.manifest,self.path = artifact_set(self.root/".qa-state")
         # Fixture helper's private workbooks are not public deliverables.
         render_case_workbooks(self.path)
-        render_workbook(self.path.with_name('design-context.json'))
+        render_workbook(self.path.with_name('design.json'))
         (self.root/"test-points.xmind").write_bytes(render_xmind_bytes(self.points,"legacy"))
 
     def test_five_public_files_have_separate_questions_and_exact_suite_rows(self):
@@ -47,15 +46,6 @@ class DeliveryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValidationFailure,"not a tester deliverable"):
             validate_delivery(self.root)
 
-    def test_unconfirmed_or_changed_requirement_cannot_finalize(self):
-        context=copy.deepcopy(self.context)
-        context["requirement_confirmation"]={"status":"draft"}
-        with self.assertRaisesRegex(ValidationFailure,"explicit user confirmation"):
-            validate_design_context_data(context)
-        context=copy.deepcopy(self.context)
-        context["rules"][0]["expected"]="A changed business outcome"
-        with self.assertRaisesRegex(ValidationFailure,"reconfirm requirements"):
-            validate_design_context_data(context)
 
     def edit_title(self,suite,text):
         path=self.root/f"test-cases.{suite}.xlsx"
@@ -82,7 +72,7 @@ class DeliveryTests(unittest.TestCase):
     def test_reviewed_import_can_regenerate_synchronized_views(self):
         self.edit_title("smoke","Reviewed case title")
         merged=import_case_workbooks(self.path)
-        merged["review"].update(status="confirmed",reviewed_at=self.manifest["review"]["reviewed_at"],checks=self.manifest["review"]["checks"])
+        merged["review"].update(status="confirmed",reviewed_at=self.manifest["review"]["reviewed_at"],notes="Synthetic review of the merged workbook edits.")
         seal_synthetic_cases(merged)
         write_json(self.path,merged)
         render_case_workbooks(self.path)

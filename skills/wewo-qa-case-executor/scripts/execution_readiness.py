@@ -19,9 +19,9 @@ def draft_readiness(manifest, suite, targets):
             for c,t,a in selected_pairs(manifest, suite, targets)]
 
 
-def pair_requirements(manifest, profile, case, target):
+def pair_requirements(profile, case, target):
     from artifact_tools import runtime_requirement_ids_for_pair
-    ids = runtime_requirement_ids_for_pair(manifest, case, target)
+    ids = runtime_requirement_ids_for_pair(case, target)
     for item in profile.get("case_readiness", []):
         if (item["case_id"], item["target_id"]) == (case["id"], target):
             ids.update(item["runtime_requirement_refs"])
@@ -78,14 +78,14 @@ def validate_readiness(profile, manifest):
                 errors.append(label + ": ready case contains unfinished capability checks")
             if any(checks.get(area, {}).get("status") != "verified" for area in ("interaction", "observation", "tooling")):
                 errors.append(label + ": interaction, observation and tooling must be verified")
-            if not pair_requirements(manifest,profile,case,pair[1]) <= resolved:
+            if not pair_requirements(profile,case,pair[1]) <= resolved:
                 errors.append(label + ": ready case has unresolved execution prerequisites")
     if {n["id"] for n in profile["discovered_requirements"]} - referenced:
         errors.append("discovered requirements must identify their affected cases")
     return errors
 
 
-def require_ready(profile, manifest, case_id, target_id):
+def require_ready(profile, case_id, target_id):
     from artifact_tools import ValidationFailure
     if profile["schema_version"] != "1.2":
         raise ValidationFailure(["new execution requires fresh profile 1.2 discovery; legacy profiles are historical only"])

@@ -51,8 +51,9 @@ class HTMLContent(HTMLParser):
 
 
 class Extractor:
-    def __init__(self, source: Path, source_id: str, output: Path):
+    def __init__(self, source: Path, source_id: str, output: Path, *, excel_cells=False):
         self.source, self.source_id, self.output = source, source_id, output
+        self.excel_cells = excel_cells
         self.segments, self.warnings = [], []
 
     def add(self, anchor: str, kind: str, content: str, *, asset=None, review=False):
@@ -169,7 +170,11 @@ class Extractor:
             for sheet in workbook:
                 for row in sheet:
                     cells = [f"{cell.coordinate}={cell.value}" for cell in row if cell.value is not None]
-                    if cells:
+                    if cells and self.excel_cells:
+                        for cell in row:
+                            if cell.value is not None:
+                                self.add(f"sheet:{sheet.title}/cell:{cell.coordinate}", "table", str(cell.value), review=cell.data_type == "f")
+                    elif cells:
                         self.add(f"sheet:{sheet.title}/row:{row[0].row}", "table", "\t".join(cells), review=any(cell.data_type == "f" for cell in row))
                     for cell in row:
                         if cell.comment:
@@ -264,6 +269,7 @@ def main():
     parser.add_argument("source", type=Path)
     parser.add_argument("--source-id", required=True)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--excel-cells", action="store_true", help="Preserve individual Excel cell anchors for execution intake.")
     args = parser.parse_args()
     if not re.fullmatch(r"SRC-[0-9]{3,}", args.source_id):
         parser.error("source-id must use SRC- followed by at least three digits")
@@ -271,7 +277,7 @@ def main():
         source, output = args.source.resolve(), args.output.resolve()
         if source == output:
             raise ValidationFailure(["output must not overwrite the source"])
-        result = Extractor(source, args.source_id, output).run()
+        result = Extractor(source, args.source_id, output, excel_cells=args.excel_cells).run()
         write_text_atomic(output, json.dumps(result, ensure_ascii=False, indent=2) + "\n")
     except (ValidationFailure, OSError, ValueError, zipfile.BadZipFile, ET.ParseError) as exc:
         print(f"ERROR: {exc}")

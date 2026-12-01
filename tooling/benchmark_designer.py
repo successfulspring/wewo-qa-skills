@@ -31,15 +31,9 @@ def snapshot(source, destination):
         if path.suffix in {'.xlsx', '.xmind'}: shutil.copy2(path, destination / path.name)
 
 
-def commands(repo, root, candidate, native):
+def commands(repo, root, native):
     cli = [str(repo / 'bin/windows-x64/wewo-qa.exe')] if native else [sys.executable, '-B', str(repo / 'tooling/runtime/wewo_qa_cli.py')]
-    if candidate: return [cli + ['build-deliverables', str(root), '--stage', 'draft']]
-    state = root / '.qa-state'
-    return [cli + args for args in [
-        ['render-test-points-xmind', str(state / 'test-points.json'), '--draft'],
-        ['render-case-workbook', str(state / 'test-manifest.json'), '--draft'],
-        ['render-clarification-workbook', str(state / 'design-context.json'), '--draft'],
-        ['validate-deliverables', str(root), '--draft']]]
+    return [cli + ['build-deliverables', str(root), '--stage', 'draft']]
 
 
 def implementation(repo, output, kind, native):
@@ -89,9 +83,9 @@ def main():
             root = output / f'{index + 1}-{kind}'
             snapshot(args.artifacts.resolve(), root)
             before = {n: hashlib.sha256((root / '.qa-state' / n).read_bytes()).hexdigest()
-                      for n in ('design-context.json', 'test-points.json', 'test-manifest.json')}
+                      for n in ('design.json',)}
             started = perf_counter(); steps = []
-            for i, command in enumerate(commands(repo, root, kind == 'candidate', args.native)):
+            for i, command in enumerate(commands(repo, root, args.native)):
                 tick = perf_counter()
                 result = subprocess.run(command, env=env, capture_output=True, text=True, encoding='utf-8')
                 (root / '.qa-state' / f'benchmark-{i}.log').write_text(result.stdout + result.stderr, encoding='utf-8')

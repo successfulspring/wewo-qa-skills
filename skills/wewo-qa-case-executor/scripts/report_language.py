@@ -2,6 +2,8 @@
 from artifact_language import ArtifactText
 
 ENGLISH_REPORT = {
+    "覆盖范围":"Coverage Scope", "仅针对提供的用例，未证明需求全覆盖。":"Provided cases only; requirement completeness has not been established.",
+    "用例来源":"Case Sources", "原始编号":"Original ID", "执行编号":"Execution ID", "处理状态":"Disposition", "来源位置":"Source Location",
     "通过":"Passed", "失败":"Failed", "阻塞":"Blocked", "不稳定":"Flaky", "未执行":"Not Run", "未检查":"Not Evaluated",
     "执行汇总":"Execution Summary", "内容":"Content", "执行门禁":"Execution Gate", "运行编号":"Run ID", "目标":"Targets",
     "环境":"Environment", "构建":"Build", "开始":"Started", "结束":"Finished", "用例基线 SHA256":"Case Baseline SHA256",

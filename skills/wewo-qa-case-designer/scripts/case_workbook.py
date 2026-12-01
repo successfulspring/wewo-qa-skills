@@ -23,18 +23,15 @@ from validation_session import operation
 
 CASE_HEADERS = ["用例编号", "模块路径", "用例名称", "优先级", "风险", "冒烟", "回归", "全量", "适用目标", "自动化评估", "前置条件", "测试数据", "操作步骤", "步骤预期", "测试点编号", "需求追溯", "运行条件编号", "影响", "需确认", "清理步骤", "标签", "备注", "变体来源"]
 ASSERTION_HEADERS = ["用例编号", "断言编号", "步骤序号", "适用目标", "测试点编号", "检查内容", "观察位置", "预期结果", "所需证据", "比较方式", "比较值类型", "比较值", "检查时机", "判定标准"]
-DERIVATION_HEADERS = ["规则编号", "来源片段或确认", "模型编号", "方法", "选择依据", "覆盖项编号", "维度", "条件", "操作", "预期", "准备方法", "方法数据", "处理", "排除理由", "测试点编号"]
+DERIVATION_HEADERS = ["规则编号", "来源片段或确认", "名称", "条件", "操作", "预期"]
 REVIEW_HEADERS = ["阶段", "复查项目", "问题编号", "范围", "发现", "状态", "解决记录"]
 AUTOMATION_HEADERS = ["用例编号", "目标编号", "可行性", "执行路线", "运行条件编号", "条件", "原因", "所需证据"]
 RUNTIME_HEADERS = ["条件编号", "名称", "类型", "范围", "目标编号", "描述", "敏感", "提供方式", "备注"]
 FEASIBILITY = {"automatable": "可自动化", "conditional": "有条件自动化", "manual": "人工执行"}
 RISK = {"high": "高", "medium": "中", "low": "低"}
-FORMAT_VERSION = "1.6"
-LEGACY_CASE_HEADERS = CASE_HEADERS[:]
-LEGACY_ASSERTION_HEADERS = ASSERTION_HEADERS[:]
-CASE_HEADERS += ['设计状态', '关联问题']
+FORMAT_VERSION = "3.0"
+CASE_HEADERS += ['设计状态', '关联问题', '集合选择依据']
 ASSERTION_HEADERS += ['设计状态', '关联问题']
-QUESTION_HEADERS = ['疑问编号', '需求追溯', '待确认内容', '影响', '规则编号', '测试点编号', '用例编号', '可选处理方式']
 COMPARISONS = {"equals":"相等", "contains":"包含文本", "number-equals":"数值相等", "number-delta":"数值变化", "unordered-equals":"列表相等(忽略顺序)", "unchanged":"前后不变", "evidence-review":"证据评判"}
 VALUE_TYPES = ["文本", "数值", "布尔", "列表", "对象", "空值", "不适用"]
 
@@ -130,19 +127,12 @@ def module_paths(test_points: dict[str, Any] | None) -> dict[str, str]:
 
 
 @operation
-def render_case_workbook(manifest: dict[str, Any], manifest_sha256: str, paths: dict[str, str] | None, context: dict[str, Any], suite: str = "full", *, draft: bool = False) -> bytes:
+def render_case_workbook(manifest: dict[str, Any], manifest_sha256: str, paths: dict[str, str] | None, suite: str = "full", *, draft: bool = False) -> bytes:
     validate_manifest_data(manifest, final=not draft)
     if draft != is_draft(manifest):
         raise ValidationFailure(['draft export requires stage=draft; final export requires stage=final'])
-    from design_context import validate_design_context_data
-    validate_design_context_data(context, final=not draft)
-    from requirement_readiness import readiness_errors
-    errors = readiness_errors(context, confirmed=True, final=not draft)
-    if errors:
-        raise ValidationFailure(errors)
+    from testing_scope import scope_rows
     language = output_language(manifest)
-    if language != output_language(context):
-        raise ValidationFailure(["project.output_language differs between context and manifest"])
     tr = ArtifactText(language)
     feasibility, risk, comparisons = tr.labels(FEASIBILITY), tr.labels(RISK), tr.labels(COMPARISONS)
     paths = paths or {}
@@ -161,7 +151,7 @@ def render_case_workbook(manifest: dict[str, Any], manifest_sha256: str, paths: 
             _lines(case["test_point_refs"]), _lines(case["source_refs"]), _lines(case["runtime_requirement_refs"]),
             case["safety"]["impact"], tr("是" if case["safety"]["requires_confirmation"] else "否"), _numbered(case["safety"]["cleanup_steps"]),
             _numbered(case.get("tags", [])), case.get("notes", ""), case.get("variant_of", ""),
-            tr('待确认' if question_refs(case) else '已明确'), _lines(sorted(question_refs(case))),
+            tr('待确认' if question_refs(case) else '已明确'), _lines(sorted(question_refs(case))), case['suite_rationale'],
         ])
         for assertion in case["assertions"]:
             step_numbers = [i for i, s in enumerate(case["steps"], 1) if assertion["id"] in s["assertion_refs"]]
@@ -178,14 +168,14 @@ def render_case_workbook(manifest: dict[str, Any], manifest_sha256: str, paths: 
     tr.add_table(workbook, "自动化评估", AUTOMATION_HEADERS, automation_rows, {"条件": 48, "原因": 48}, {"可行性": list(FEASIBILITY.values())})
     tr.add_table(workbook, "运行条件", RUNTIME_HEADERS, [[r["id"], r["name"], r["kind"], r["scope"], _lines(r.get("target_ids", [])), r["description"], tr("是" if r["sensitive"] else "否"), r["collection"], r.get("notes", "")] for r in manifest["runtime_requirements"]], {"描述": 60}, {"敏感": ["是", "否"], "范围": ["run", "target", "case"]})
     derivations, reviews = [], []
-    for rule in context["rules"]:
-        for model in rule["design_models"]:
-            for item in model["items"]:
-                method_data = {"model":{k:v for k,v in model.items() if k not in {"id","method","rationale","items"}}, "item":{k:v for k,v in item.items() if k not in {"id","dimensions","condition","action","expected","setup","disposition","reason","test_point_refs"}}}
-                derivations.append([rule["id"], _lines(rule["segment_refs"] + rule["decision_refs"]), model["id"], model["method"], model["rationale"], item["id"], _lines(item["dimensions"]), item["condition"], item["action"], item.get("expected", pending_text(item, tr)), item["setup"], json.dumps(method_data, ensure_ascii=False), item["disposition"], item.get("reason",""), _lines(item["test_point_refs"])])
-    for phase, review in [("需求与测试点", context["review"]), ("测试用例", manifest["review"])]:
-        reviews += [[tr(phase), check, "", "", tr("已复查"), review["status"], review.get("notes", "")] for check in review.get("checks", [])]
-        reviews += [[tr(phase), f["category"], f["id"], _lines(f["scope_refs"]), f["description"], f["status"], f.get("resolution", "")] for f in review.get("findings", [])]
+    for source in manifest['sources']:
+        derivations.append([source['id'], source['locator'], source['title'], '', '',
+                            '\n'.join(x['anchor'] + ': ' + x['content'] for x in source['excerpts'])])
+    for decision in manifest['decisions']:
+        derivations.append([decision['id'], decision['evidence_ref'], decision['topic'], '', '', decision['resolution']])
+    review = manifest['review']
+    reviews.append([tr('测试用例'), '', '', '', review.get('notes', ''), review['status'], ''])
+    reviews += [[tr('测试用例'), f['category'], f['id'], _lines(f['scope_refs']), f['description'], f['status'], f.get('resolution', '')] for f in review.get('findings', [])]
     tr.add_table(workbook, "设计依据", DERIVATION_HEADERS, derivations, {"条件":40,"预期":50,"方法数据":65})
     tr.add_table(workbook, "设计复查", REVIEW_HEADERS, reviews, {"发现":55,"解决记录":65})
     tr.add_table(workbook, "使用说明", ["项目", "说明"], [
@@ -196,13 +186,13 @@ def render_case_workbook(manifest: dict[str, Any], manifest_sha256: str, paths: 
         [tr("步骤"), tr("操作步骤、步骤预期、前置条件、测试数据、清理步骤和标签采用 1.、2. 连续编号；条目内换行缩进三个空格。必检断言的步骤序号指向操作编号。多个编号或引用逐行填写。")],
         [tr("判定"), tr("步骤预期供阅读，必检断言是执行判定依据。修改任一预期后必须重新审查二者及测试点的一致性。")],
         [tr("比较值"), tr("文本和数值直接填写，布尔填是/否；仅列表和对象采用 JSON。空值及不适用留空。前后不变和证据评判的比较值类型选择不适用。检查时机必须明确，证据评判填写客观标准。")],
-        [tr("设计依据与复查"), tr("这两张表由当前设计生成。发现遗漏时交给 Designer 更新规则、覆盖项和 XMind，再重新导出；直接修改会被拦截。")],
+        [tr("设计依据与复查"), tr("这两张表由当前设计生成。发现遗漏时交给 Designer 更新业务规则、测试点和 XMind，再重新导出；直接修改会被拦截。")],
         [tr("修改交接"), tr("修改 Excel 后使用 import-case-workbook 读回待审清单；完成语义审查后更新基线并重新导出。执行前 validate-case-workbook 必须通过。")],
         [tr("稳定编号"), tr("保留已有编号。业务答复统一更新规则、测试点和用例；无需分别确认 XMind 和 Excel。")],
         [tr('关联问题'), tr('问题与答复统一维护在独立文件 requirement-clarifications.xlsx；此处仅显示待确认状态和关联问题编号。')],
         [tr("运行条件"), tr("此表仅定义需要什么；实际环境和安全会话引用在运行时收集。请勿填密码、令牌或登录 cookie。")],
         [tr("单元格"), tr("长内容完整保存在单元格中，可在编辑栏查看；禁止在业务单元格使用公式。")],
-    ], {"项目": 24, "说明": 110})
+    ] + scope_rows(manifest, language), {"项目": 24, "说明": 110})
     for sheet in ("设计依据", "设计复查", "运行条件"):
         workbook[tr(sheet)].sheet_state = "hidden"
     metadata = workbook.create_sheet("_baseline")
@@ -236,8 +226,8 @@ def read_case_workbook(path: Path) -> tuple[dict[str, Any], dict[str, Any], str]
         metadata_sheet.reset_dimensions()
         metadata = list(metadata_sheet.iter_rows(values_only=True))
         values = {str(r[0]): str(r[1]) for r in metadata if r[0] not in {"payload", "paths", "design"}}
-        if values.get("format") not in {"1.3", "1.4", "1.5", FORMAT_VERSION}:
-            raise ValidationFailure(["unsupported case workbook format; regenerate with the current runtime"])
+        if values.get("format") != FORMAT_VERSION:
+            raise ValidationFailure(["unsupported case workbook format; preserve the old directory and import edits with its matching runtime before migrating"])
         payload = "".join(str(r[1]) for r in metadata if r[0] == "payload")
         if hashlib.sha256(payload.encode()).hexdigest() != values.get("payload_sha256"):
             raise ValidationFailure(["Excel baseline metadata was modified"])
@@ -247,16 +237,16 @@ def read_case_workbook(path: Path) -> tuple[dict[str, Any], dict[str, Any], str]
             raise ValidationFailure(["invalid workbook suite"])
         visible_ids = {c["id"] for c in original["cases"] if suite in c["suite_membership"]}
         draft = is_draft(original)
-        validate_manifest_data(original, final=not draft)
-        case_headers = CASE_HEADERS if values['format'] in {"1.5", FORMAT_VERSION} else LEGACY_CASE_HEADERS
-        assertion_headers = ASSERTION_HEADERS if values['format'] in {"1.5", FORMAT_VERSION} else LEGACY_ASSERTION_HEADERS
-        language = DEFAULT_LANGUAGE if values["format"] == "1.3" else values.get("output_language")
+        from testing_scope import case_scope_errors
+        original_scope_pending = any(case_scope_errors(c) for c in original.get('cases', []))
+        validate_manifest_data(original, final=not draft and not original_scope_pending, _import_only=original_scope_pending)
+        case_headers = CASE_HEADERS
+        assertion_headers = ASSERTION_HEADERS
+        language = values.get("output_language")
         tr = ArtifactText(language)
         if language != output_language(original):
             raise ValidationFailure(["Excel output language does not match its manifest baseline"])
         expected_sheets = {tr(name) for name in ("测试用例", "必检断言", "自动化评估", "运行条件", "设计依据", "设计复查", "使用说明", "_baseline")}
-        if values['format'] == "1.5" and suite == 'full':
-            expected_sheets.add(tr('待确认问题'))
         if set(workbook.sheetnames) != expected_sheets:
             raise ValidationFailure(["Excel worksheets changed; preserve the template and its baseline metadata"])
         feasibility, risk, comparisons = tr.labels(FEASIBILITY), tr.labels(RISK), tr.labels(COMPARISONS)
@@ -269,8 +259,6 @@ def read_case_workbook(path: Path) -> tuple[dict[str, Any], dict[str, Any], str]
             raise ValidationFailure(["Excel design metadata was modified"])
         generated = json.loads(design_payload)
         generated_sheets = [("设计依据", DERIVATION_HEADERS), ("设计复查", REVIEW_HEADERS)]
-        if values['format'] == "1.5" and suite == 'full':
-            generated_sheets.append(('待确认问题', QUESTION_HEADERS))
         for sheet, headers in generated_sheets:
             actual_rows = [[row[h] for h in headers] for row in tr.read_table(workbook, sheet, headers)]
             if sorted(map(_canonical, actual_rows)) != sorted(map(_canonical, generated[sheet])):
@@ -293,7 +281,7 @@ def read_case_workbook(path: Path) -> tuple[dict[str, Any], dict[str, Any], str]
             if row["模块路径"] != derived_path:
                 raise ValidationFailure([f"{cid}: module path is generated; update test-point references and rerender"])
             case = {
-                "id": cid, "title": row["用例名称"], "source_refs": _list(row["需求追溯"]), "test_point_refs": refs,
+                "id": cid, "title": row["用例名称"], "suite_rationale": row["集合选择依据"], "source_refs": _list(row["需求追溯"]), "test_point_refs": refs,
                 "priority": row["优先级"], "risk": _decode_label(row["风险"], risk, cid),
                 "suite_membership": [s for s, label in [("smoke", "冒烟"), ("regression", "回归"), ("full", "全量")] if _yes(row[label], cid + "/" + tr(label), language)],
                 "applicable_targets": _list(row["适用目标"]), "runtime_requirement_refs": _list(row["运行条件编号"]),
@@ -305,10 +293,15 @@ def read_case_workbook(path: Path) -> tuple[dict[str, Any], dict[str, Any], str]
                 if row[label]:
                     case[field] = _items(row[label], cid + "/标签") if field == "tags" else row[label]
             old_case = next((c for c in original["cases"] if c["id"] == cid), None)
-            if old_case and values['format'] in {"1.5", FORMAT_VERSION}:
+            if old_case:
                 if row['关联问题'] != _lines(sorted(question_refs(old_case))) or row['设计状态'] != tr('待确认' if question_refs(old_case) else '已明确'):
                     raise ValidationFailure([cid + ': reconcile pending question links with Designer'])
             if old_case:
+                # Membership is a set; checkbox columns must not reorder an unchanged authored value.
+                if set(case['suite_membership']) == set(old_case['suite_membership']):
+                    case['suite_membership'] = old_case['suite_membership'][:]
+                if 'scope_review' in old_case:
+                    case['scope_review'] = copy.deepcopy(old_case['scope_review'])
                 for field, label in (("preconditions", "前置条件"), ("test_data", "测试数据")):
                     if row[label] == _numbered(old_case[field]):
                         case[field] = copy.deepcopy(old_case[field])
@@ -336,7 +329,7 @@ def read_case_workbook(path: Path) -> tuple[dict[str, Any], dict[str, Any], str]
             case = case_by_id[cid][0]
             assertion = {"id": row["断言编号"], "description": row["检查内容"], "observation": row["观察位置"], "expected": row["预期结果"], "target_ids": _list(row["适用目标"]), "test_point_refs": _list(row["测试点编号"]), "required_evidence": _list(row["所需证据"])}
             old_assertion = next((a for c in original["cases"] if c["id"] == cid for a in c["assertions"] if a["id"] == assertion["id"]), {})
-            if values['format'] in {"1.5", FORMAT_VERSION} and old_assertion:
+            if old_assertion:
                 if row['关联问题'] != _lines(old_assertion.get('question_refs', [])) or row['设计状态'] != tr('待确认' if old_assertion.get('status') == 'pending' else '已明确'):
                     raise ValidationFailure([assertion['id'] + ': reconcile pending question links with Designer'])
             if old_assertion.get('status') == 'pending':
@@ -408,12 +401,13 @@ def read_case_workbook(path: Path) -> tuple[dict[str, Any], dict[str, Any], str]
                     if i < len(old["steps"]) and set(step["assertion_refs"]) == set(old["steps"][i]["assertion_refs"]):
                         step["assertion_refs"] = old["steps"][i]["assertion_refs"][:]
         changed = _canonical(candidate) != _canonical(original)
-        if changed:
+        from testing_scope import case_scope_errors
+        scope_pending = any(case_scope_errors(c) for c in candidate['cases'])
+        if changed or scope_pending:
             candidate["review"]["status"] = "pending"
             candidate["review"].pop("reviewed_at", None)
-            candidate["review"]["checks"] = []
             candidate["review"]["notes"] = "Imported Excel edits require source, test-point, step, and assertion consistency review. Previous findings are retained; repeat checks for the new baseline."
-        validate_manifest_data(candidate, final=not changed and not draft)
+        validate_manifest_data(candidate, final=not changed and not draft and not scope_pending, _import_only=scope_pending or changed)
         return candidate, original, values["manifest_sha256"]
     except ValidationFailure:
         raise
@@ -465,11 +459,8 @@ def _edits_preserved(before, edited, reviewed):
 
 @operation
 def render_case_workbooks(manifest_path, *, draft=False):
-    from artifact_tools import validate_test_points_file
-    from design_context import validate_design_context_file
     manifest = validate_manifest_file(manifest_path, final=not draft)
-    paths = module_paths(validate_test_points_file(manifest_path.with_name("test-points.json"), final=not draft))
-    context = validate_design_context_file(manifest_path.with_name("design-context.json"), final=not draft)
+    paths = module_paths(manifest)
     outputs = []
     for suite in SUITES:
         output = case_workbook_path(manifest_path, suite)
@@ -484,7 +475,7 @@ def render_case_workbooks(manifest_path, *, draft=False):
                     if any(not _edits_preserved(before.get(k, _ABSENT), after.get(k, _ABSENT), reviewed.get(k, _ABSENT))
                            for k in set(before) | set(after)):
                         raise ValidationFailure([str(output) + ": unreviewed edits; import and reconcile before exporting"])
-        outputs.append((output, render_case_workbook(manifest, sha256_file(manifest_path), paths, context, suite, draft=draft)))
+        outputs.append((output, render_case_workbook(manifest, sha256_file(manifest_path), paths, suite, draft=draft)))
     for output, data in outputs:
         write_bytes_atomic(output, data)
     validate_case_workbooks(manifest_path, draft=draft)
@@ -492,7 +483,7 @@ def render_case_workbooks(manifest_path, *, draft=False):
 
 
 def import_case_workbooks(manifest_path):
-    manifest = validate_manifest_file(manifest_path, final=False)
+    manifest = validate_manifest_file(manifest_path, final=False, _import_only=True)
     merged = copy.deepcopy(manifest)
     changes = {}
     for suite in SUITES:
@@ -514,10 +505,12 @@ def import_case_workbooks(manifest_path):
         merged[field] = [x for x in merged[field] if x["id"] != ident]
         if value is not None:
             merged[field].append(value)
-    if changes:
-        merged["review"].update(status="pending", checks=[], notes="Suite workbook edits merged; semantic review is required.")
+    from testing_scope import case_scope_errors
+    scope_pending = any(case_scope_errors(c) for c in merged['cases'])
+    if changes or scope_pending:
+        merged["review"].update(status="pending", notes="Suite workbook edits merged; semantic review is required.")
         merged["review"].pop("reviewed_at", None)
-    validate_manifest_data(merged, final=not changes and not is_draft(merged))
+    validate_manifest_data(merged, final=not changes and not is_draft(merged) and not scope_pending, _import_only=scope_pending or bool(changes))
     return merged
 
 
@@ -550,8 +543,8 @@ def main(operation=None) -> int:
                     raise ValidationFailure(["stale workbook baseline"])
             else:
                 candidate = import_case_workbooks(manifest_path)
-            output = (args.output or manifest_path.with_name("test-manifest.pending.json")).resolve()
-            if output in {manifest_path, manifest_path.with_name("test-points.json"), manifest_path.with_name("design-context.json")} or output.suffix != ".json":
+            output = (args.output or manifest_path.with_name("design.pending.json")).resolve()
+            if output in {manifest_path, manifest_path} or output.suffix != ".json":
                 raise ValidationFailure(["import must write separate pending JSON state"])
             write_text_atomic(output, json.dumps(candidate, ensure_ascii=False, indent=2) + "\n")
             print(f"WROTE: {output}; review={candidate['review']['status']}")

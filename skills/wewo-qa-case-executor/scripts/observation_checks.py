@@ -8,7 +8,7 @@ from jsonpointer import resolve_pointer, JsonPointerException
 from numeric_values import finite_decimal as _number, decimal_sum
 
 from artifact_tools import (
-    EXECUTOR_SCHEMA_ROOT, ValidationFailure, _parse_datetime, _safe_evidence_path,
+    EXECUTOR_SCHEMA_ROOT, _parse_datetime, _safe_evidence_path,
     load_json, schema_errors, sha256_file,
 )
 
@@ -65,6 +65,95 @@ def compare(check, after, before=None):
     raise ValueError("unknown comparison")
 
 
+def read_tool_observation(item, run, result, base_dir, attempt=1):
+    """Shared original-output checks for assertions and direct action/lifecycle evidence."""
+    if base_dir is None or not item or item["type"] != "tool-output":
+        raise ValueError("observation requires linked tool-output evidence")
+    path = _safe_evidence_path(base_dir, item["path"])
+    if path is None or not path.is_file():
+        raise ValueError("observation file missing or outside run directory")
+    if sha256_file(path) != item["sha256"]:
+        raise ValueError("observation evidence hash mismatch")
+    record = load_json(path)
+    errors = schema_errors(record, EXECUTOR_SCHEMA_ROOT / "ui-observation.schema.json")
+    if errors:
+        raise ValueError("invalid UI observation: " + "; ".join(errors))
+    tools = result.get("direct_execution", {}).get("tools", [result["tool"]])
+    if record["tool"] not in tools or any(record[k] != value for k, value in {
+        "run_id":run["run_id"], "case_id":result["case_id"], "target_id":result["target_id"], "attempt":attempt}.items()):
+        raise ValueError("UI observation belongs to a different run/case/target/attempt/tool")
+    if not _parse_datetime(run["started_at"]) <= _parse_datetime(record["captured_at"]) <= _parse_datetime(run["finished_at"]):
+        raise ValueError("UI observation timestamp is outside this run")
+    return record
+
+
+def direct_execution_issues(result, case, run, base_dir):
+    """Check a direct attempt without requiring a runner or inventing code evidence."""
+    direct = result["direct_execution"]
+    if result.get("native_test") or result["attempts"] != 1:
+        raise ValueError("direct execution needs one preserved attempt and no native test mapping")
+    assessment = next(a for a in case["automation"] if a["target_id"] == result["target_id"])
+    if direct["route"] != assessment["candidate_route"]:
+        raise ValueError("direct route differs from the reviewed evidence surface")
+    if case["safety"]["requires_confirmation"] and not direct.get("authorization_ref", "").strip():
+        raise ValueError("consequential test needs the existing explicit authorization reference")
+    evidence = {e["id"]:e for e in result["evidence"]}
+    issues = []
+    lifecycle = result.get("lifecycle", [])
+    phases = [e["phase"] for e in lifecycle]
+    if phases != ["environment", "preparation", "cleanup"]:
+        issues.append("missing, duplicate or unordered direct lifecycle observations")
+    previous = _parse_datetime(run["started_at"])
+    for event in lifecycle:
+        timestamp = _parse_datetime(event["captured_at"])
+        if timestamp < previous or timestamp > _parse_datetime(run["finished_at"]):
+            raise ValueError("direct lifecycle is outside execution order/time")
+        previous = timestamp
+        if not event.get("evidence_refs"):
+            issues.append("direct lifecycle lacks original tool evidence: " + event["phase"])
+        for eid in event.get("evidence_refs", []):
+            record = read_tool_observation(evidence.get(eid), run, result, base_dir)
+            if _parse_datetime(record["captured_at"]) != timestamp:
+                raise ValueError("direct lifecycle timestamp differs from original evidence")
+    by_phase = {e["phase"]:e for e in lifecycle}
+    env, prep, cleanup = (by_phase.get(p,{}) for p in ("environment","preparation","cleanup"))
+    target = next((e for e in run.get("environments",[]) if e["target_id"] == result["target_id"]),{})
+    prepared = (phases[:2] == ["environment","preparation"] and
+                all(e.get("status") == "passed" and e.get("evidence_refs") for e in (env,prep)) and
+                target and all(env.get(k) == target.get(k) for k in ("entry","build")))
+    if not prepared:
+        issues.append("direct business checks lack verified environment and preparation")
+        if any(a["status"] != "not-evaluated" for a in result["assertions"]):
+            raise ValueError(issues[-1])
+    if cleanup.get("status") not in {"passed","not-required"}:
+        issues.append("direct cleanup failed or was not verified")
+    indices = [s["step"] for s in direct["steps"]]
+    if indices != sorted(set(indices)) or any(i > len(case["steps"]) for i in indices):
+        raise ValueError("direct steps must identify distinct ordered reviewed case steps")
+    if indices != list(range(1,len(case["steps"])+1)):
+        issues.append("direct execution has incomplete action evidence")
+    start = _parse_datetime(prep.get("captured_at",run["started_at"]))
+    end = _parse_datetime(cleanup.get("captured_at",run["finished_at"]))
+    previous = start
+    for step in direct["steps"]:
+        for eid in step["evidence_refs"]:
+            record = read_tool_observation(evidence.get(eid),run,result,base_dir)
+            captured = _parse_datetime(record["captured_at"])
+            if not previous <= captured <= end:
+                raise ValueError("direct action evidence is outside preparation/cleanup or step order")
+            previous = captured
+    for assertion in result["assertions"]:
+        for observation in assertion["observations"]:
+            record = read_tool_observation(evidence.get(observation["evidence_id"]),run,result,base_dir)
+            if record["format"] != "wewo-qa-ui-observation/1":
+                raise ValueError("direct execution cannot impersonate native runner observations")
+            if not start <= _parse_datetime(record["captured_at"]) <= end:
+                raise ValueError("direct assertion observation is outside preparation/cleanup")
+    if run.get("execution_status") != "completed":
+        issues.append("direct invocation was interrupted or is unfinished")
+    return issues
+
+
 def evaluate_observations(assertion, planned, evidence, run, result, base_dir, *, fill_actual=False):
     """Return per-attempt verdicts; never trust the agent-written actual/status."""
     if base_dir is None:
@@ -77,23 +166,10 @@ def evaluate_observations(assertion, planned, evidence, run, result, base_dir, *
         item = evidence.get(observation["evidence_id"])
         if not item or item["type"] != "tool-output" or item["id"] not in assertion["evidence_refs"]:
             raise ValueError("observation requires linked tool-output evidence")
-        path = _safe_evidence_path(base_dir, item["path"])
-        if path is None or not path.is_file():
-            raise ValueError("observation file missing or outside run directory")
-        if sha256_file(path) != item["sha256"]:
-            raise ValueError("observation evidence hash mismatch")
-        record = load_json(path)
+        record = read_tool_observation(item, run, result, base_dir, attempt)
         if record.get("format") == "wewo-qa-native-observation/1":
             from native_execution import validate_native_observation
             validate_native_observation(record, base_dir, run, result, assertion["assertion_id"])
-        errors = schema_errors(record, EXECUTOR_SCHEMA_ROOT / "ui-observation.schema.json")
-        if errors:
-            raise ValueError("invalid UI observation: " + "; ".join(errors))
-        if any(record[k] != value for k, value in {"run_id":run["run_id"], "case_id":result["case_id"], "target_id":result["target_id"], "attempt":attempt, "tool":result["tool"]}.items()):
-            raise ValueError("UI observation belongs to a different run/case/target/attempt/tool")
-        captured = _parse_datetime(record["captured_at"])
-        if not _parse_datetime(run["started_at"]) <= captured <= _parse_datetime(run["finished_at"]):
-            raise ValueError("UI observation timestamp is outside this run")
         try:
             value = resolve_pointer(record, observation["pointer"])
         except JsonPointerException as exc:

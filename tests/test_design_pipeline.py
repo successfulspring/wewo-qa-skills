@@ -1,4 +1,3 @@
-import copy
 import json
 from pathlib import Path
 import sys
@@ -9,9 +8,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / p) for p in ('tooling/runtime', 'skills/wewo-qa-case-designer/scripts', 'skills/wewo-qa-case-executor/scripts', 'tests')]
 from artifact_tools import ValidationFailure
-from artifact_factory import write_json
-from test_question_workbook import initial_context
-from test_designer_drafts import draft_set
+from artifact_factory import initial_context, draft_set
 from design_pipeline import build_delivery
 from deliverables import validate_delivery
 from state_transaction import publish_batch
@@ -55,7 +52,7 @@ class PipelineTests(unittest.TestCase):
     def test_unimported_reply_preserved_when_batch_fails(self):
         initial_context(self.state); build_delivery(self.root, 'clarification')
         path = self.root / 'requirement-clarifications.xlsx'
-        book = load_workbook(path); book['需求澄清'].cell(2, 10, '真实填写待定'); book.save(path); book.close()
+        book = load_workbook(path); book['需求澄清'].cell(3, 3, '真实填写待定'); book.save(path); book.close()
         before = path.read_bytes()
         draft_set(self.state)
         with self.assertRaisesRegex(ValidationFailure, 'unreviewed clarification answer'):

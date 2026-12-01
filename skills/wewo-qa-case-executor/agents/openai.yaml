@@ -1,7 +1,7 @@
 interface:
   display_name: "Wewo QA Case Executor"
-  short_description: "Run reviewed cases against a deployed test environment"
-  default_prompt: "Use $wewo-qa-case-executor with these reviewed cases and this test environment to discover missing access and data, prepare independent automation, run the tests and deliver an evidence-backed report."
+  short_description: "Run human Excel or Designer cases with execution evidence"
+  default_prompt: "Use $wewo-qa-case-executor to execute these human Excel or Designer cases with suitable browser or Computer Use tools, preserve their expected outcomes and source IDs, and report each result with original evidence."
 
 policy:
   allow_implicit_invocation: true

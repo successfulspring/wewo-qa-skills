@@ -56,7 +56,7 @@ def _topic_note(node: dict[str, Any], language=DEFAULT_LANGUAGE) -> str:
         return tr(label) + separator + value
     lines = [field("编号", node["id"]), field("类型", node["kind"]), field("状态", node["status"])]
     for key, label in (("requirement_unit_refs", "需求片段"), ("trace_refs", "追溯")):
-        if node[key]:
+        if node.get(key):
             lines.append(field(label, ", ".join(node[key])))
     if "automation_candidate" in node:
         lines.append(field("自动化候选", tr("是" if node["automation_candidate"] else "否")))
@@ -64,11 +64,9 @@ def _topic_note(node: dict[str, Any], language=DEFAULT_LANGUAGE) -> str:
         lines.append(field("依据", node["rationale"]))
     if node.get("notes"):
         lines.append(node["notes"])
-    for key, label in (("rule_refs", "业务规则"), ("coverage_item_refs", "设计覆盖项")):
+    for key, label in (("rule_refs", "业务规则"),):
         if node.get(key):
             lines.append(field(label, ", ".join(node[key])))
-    if node.get("outcome_ref"):
-        lines.append(field("独立检查结果", node["outcome_ref"]))
     if node.get("verification"):
         from draft_design import pending_text
         lines.extend(field(label, node["verification"].get(key, pending_text(node, tr)))
@@ -231,7 +229,7 @@ def main() -> int:
     from artifact_layout import artifact_root
     output_path = args.output.resolve() if args.output else artifact_root(input_path) / "test-points.xmind"
     test_points = validate_test_points_file(input_path, final=not args.draft)
-    if output_path == input_path or output_path == input_path.with_name("design-context.json"):
+    if output_path == input_path:
         raise ValueError("XMind output must not overwrite a design baseline")
     write_bytes_atomic(output_path, render_xmind_bytes(test_points, args.format, draft=args.draft))
     print(f"WROTE: {output_path} ({args.format})")

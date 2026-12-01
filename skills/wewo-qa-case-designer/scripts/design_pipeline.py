@@ -5,7 +5,6 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
-import shutil
 import uuid
 
 from artifact_tools import ValidationFailure, load_json, validate_test_points_file, validate_manifest_file, write_bytes_atomic
@@ -18,18 +17,6 @@ from validation_session import current, operation, phase
 
 PUBLIC = ['requirement-clarifications.xlsx', 'test-points.xmind',
           'test-cases.smoke.xlsx', 'test-cases.regression.xlsx', 'test-cases.full.xlsx']
-
-
-def copy_history(source, destination):
-    if not source.exists(): return
-    for p in source.rglob('*'):
-        if p.is_symlink() or getattr(p, 'is_junction', lambda: False)():
-            raise ValidationFailure(['history must not traverse linked directories: ' + str(p)])
-        target = destination / p.relative_to(source)
-        if p.is_dir(): target.mkdir(parents=True, exist_ok=True)
-        elif p.is_file():
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(p.read_bytes())
 
 
 def layout_report(root):
@@ -62,8 +49,8 @@ def build_delivery(root, stage='draft'):
     root = Path(root).resolve()
     state = root / '.qa-state'
     if stage not in {'clarification', 'draft', 'final'}: raise ValueError('unknown delivery stage')
-    if not (state / 'design-context.json').is_file(): raise ValidationFailure(['missing .qa-state/design-context.json'])
-    if stage == 'clarification' and (state / 'test-manifest.json').exists():
+    if not (state / 'design.json').is_file(): raise ValidationFailure(['missing .qa-state/design.json'])
+    if stage == 'clarification' and load_json(state / 'design.json').get('cases'):
         raise ValidationFailure(['existing cases require draft/final delivery; retain their clarification links'])
     names = PUBLIC[:1] if stage == 'clarification' else PUBLIC
     expected = {str(root / n): hashlib.sha256((root / n).read_bytes()).hexdigest() if (root / n).exists() else None for n in names}
@@ -73,25 +60,24 @@ def build_delivery(root, stage='draft'):
     staged_state.mkdir(parents=True)
     original_baselines = {}
     with phase('snapshot-and-edit-protection'):
-        for name in ('design-context.json', 'test-points.json', 'test-manifest.json'):
+        for name in ('design.json',):
             path = state / name
             if path.exists():
                 raw = current().read(path)
                 original_baselines[path] = hashlib.sha256(raw).hexdigest()
                 (staged_state / name).write_bytes(raw)
-        copy_history(state / 'history', staged_state / 'history')
         for name in names:
             if (root / name).exists():
                 (staging / name).write_bytes((root / name).read_bytes())
     with phase('validate-and-render-cases'):
         if stage != 'clarification':
-            points = validate_test_points_file(staged_state / 'test-points.json', final=stage == 'final')
-            validate_manifest_file(staged_state / 'test-manifest.json', final=stage == 'final')
+            points = validate_test_points_file(staged_state / 'design.json', final=stage == 'final')
+            validate_manifest_file(staged_state / 'design.json', final=stage == 'final')
             write_bytes_atomic(staging / 'test-points.xmind', render_xmind_bytes(points, draft=stage == 'draft'))
-            render_case_workbooks(staged_state / 'test-manifest.json', draft=stage == 'draft')
+            render_case_workbooks(staged_state / 'design.json', draft=stage == 'draft')
     with phase('clarification-and-readback'):
-        render_workbook(staged_state / 'design-context.json', draft=stage == 'draft')
-        if stage == 'clarification': validate_workbook(staged_state / 'design-context.json')
+        render_workbook(staged_state / 'design.json', draft=stage == 'draft')
+        if stage == 'clarification': validate_workbook(staged_state / 'design.json')
         else: validate_delivery(staging, draft=stage == 'draft')
     with phase('layout-check'):
         risks = layout_report(staging)

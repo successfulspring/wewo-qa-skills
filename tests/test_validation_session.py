@@ -1,16 +1,14 @@
 import copy
-import json
 from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / p) for p in ('tooling/runtime', 'skills/wewo-qa-case-designer/scripts', 'skills/wewo-qa-case-executor/scripts', 'tests')]
 from validation_session import session, checked
+from design_state import validate_structure
 from artifact_tools import load_json, write_text_atomic, ValidationFailure
-from design_context import validate_design_context_data
 
 
 class ValidationSessionTests(unittest.TestCase):
@@ -55,25 +53,25 @@ class ValidationSessionTests(unittest.TestCase):
                     load_json(p)
 
     def test_optimized_and_standalone_checks_reject_same_invalid_contexts(self):
-        good = load_json(ROOT / 'tests/fixtures/design-context.json')
+        good = load_json(ROOT / 'tests/fixtures/design.json')
         variants = [copy.deepcopy(good) for _ in range(4)]
-        variants[0]['rules'][0]['segment_refs'] = ['SEG-missing']
-        variants[1]['requirement_items'][0]['start'] = -1
-        variants[2]['requirement_confirmation']['status'] = 'draft'
-        variants[3]['rules'][0]['object_refs'] = ['OBJ-missing']
-        validate_design_context_data(good)
+        variants[0]['tree']['children'][0]['children'][0]['trace_refs'] = ['SRC-missing']
+        variants[1]['sources'][0]['read_status'] = 'needs-review'
+        variants[2].pop('confirmation')
+        variants[3]['tree']['id'] = 'TP-BAD'
+        validate_structure(good)
         for data in variants:
-            with self.assertRaises(ValidationFailure) as plain: validate_design_context_data(data)
+            with self.assertRaises(ValidationFailure) as plain: validate_structure(data)
             with session():
-                with self.assertRaises(ValidationFailure) as shared: validate_design_context_data(data)
+                with self.assertRaises(ValidationFailure) as shared: validate_structure(data)
             self.assertEqual(plain.exception.errors, shared.exception.errors)
 
     def test_schema_compiles_once_per_content_within_operation(self):
-        good = load_json(ROOT / 'tests/fixtures/design-context.json')
+        good = load_json(ROOT / 'tests/fixtures/design.json')
         with session() as s:
-            validate_design_context_data(good)
+            validate_structure(good)
             changed = copy.deepcopy(good); changed['generated_at'] = '2026-11-02T00:00:00Z'
-            validate_design_context_data(changed)
+            validate_structure(changed)
             self.assertEqual(s.metrics['schema_compiles'], 1)
 
 

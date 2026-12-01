@@ -1,5 +1,4 @@
 from __future__ import annotations
-from artifact_layout import case_workbook_path
 
 import hashlib
 import json
@@ -26,8 +25,7 @@ DESIGNER_SCHEMA_ROOT = (
 EXECUTOR_SCHEMA_ROOT = (
     PLUGIN_ROOT / "skills" / "wewo-qa-case-executor" / "references" / "schemas"
 )
-TEST_POINTS_SCHEMA_PATH = DESIGNER_SCHEMA_ROOT / "test-points.schema.json"
-MANIFEST_SCHEMA_PATH = DESIGNER_SCHEMA_ROOT / "test-manifest.schema.json"
+MANIFEST_SCHEMA_PATH = DESIGNER_SCHEMA_ROOT / "design.schema.json"
 RESULTS_SCHEMA_PATH = EXECUTOR_SCHEMA_ROOT / "execution-results.schema.json"
 EXECUTION_PROFILE_SCHEMA_PATH = EXECUTOR_SCHEMA_ROOT / "execution-profile.schema.json"
 
@@ -99,198 +97,66 @@ def walk_test_points(root: dict[str, Any]) -> Iterable[dict[str, Any]]:
         yield from walk_test_points(child)
 
 
-@checked
-def validate_test_points_data(test_points: Any, context: dict[str, Any] | None = None, *, final: bool = True, _authoring: bool = False) -> None:
-    if _authoring and final:
-        raise ValidationFailure(['authoring preflight cannot validate a final baseline'])
-    errors = schema_errors(test_points, TEST_POINTS_SCHEMA_PATH)
-    if errors or not isinstance(test_points, dict):
-        raise ValidationFailure(errors or ["$: test points must be an object"])
-    from draft_design import is_draft, pending_errors
-    if final and is_draft(test_points):
-        errors.append('draft test points cannot be used as a final baseline')
-    errors.extend(pending_errors(test_points['tree'], final=final or not is_draft(test_points),
-                                 questions={q['id'] for q in context['open_questions']} if context else None))
+def review_errors(review, *, final):
+    """Check review disposition, not the semantic quality of the review."""
+    errors, seen = [], set()
+    if final and not review.get('notes', '').strip():
+        errors.append('review needs an authored conclusion on coverage, executability and residual limitations')
+    for finding in review.get('findings', []):
+        if finding['id'] in seen:
+            errors.append('duplicate review finding ' + finding['id'])
+        seen.add(finding['id'])
+        if finding['status'] == 'resolved' and not finding.get('resolution', '').strip():
+            errors.append(finding['id'] + ': resolved finding requires resolution')
+        if final and finding['status'] == 'open':
+            errors.append(finding['id'] + ': unresolved review finding')
+    return errors
 
-    sources = test_points["sources"]
-    decisions = test_points["decisions"]
-    targets = test_points["project"]["targets"]
-    units = test_points["requirement_units"]
-    nodes = list(walk_test_points(test_points["tree"]))
-    from design_review import point_review_errors
-    if not _authoring:
-        errors.extend(point_review_errors(test_points, {n["id"] for n in nodes if not n["children"]}))
 
-    for label, values in (
-        ("source", [item["id"] for item in sources]),
-        ("decision", [item["id"] for item in decisions]),
-        ("target", [item["id"] for item in targets]),
-        ("requirement unit", [item["id"] for item in units]),
-        ("test point", [item["id"] for item in nodes]),
-    ):
-        for duplicate in sorted(_duplicates(values)):
-            errors.append(f"duplicate {label} id: {duplicate}")
-
-    source_ids = {item["id"] for item in sources}
-    decision_ids = {item["id"] for item in decisions}
-    unit_by_id = {item["id"]: item for item in units}
-
-    for unit in units:
-        unit_id = unit["id"]
-        for source_ref in unit["source_refs"]:
-            if _root_reference(source_ref) not in source_ids:
-                errors.append(f"{unit_id}: unknown source reference {source_ref}")
-        if unit["status"] == "assumed" and not unit.get("assumptions"):
-            errors.append(f"{unit_id}: assumed unit requires at least one disclosed assumption")
-        if unit["status"] == "excluded" and not unit.get("exclusion_reason", "").strip():
-            errors.append(f"{unit_id}: excluded unit requires exclusion_reason")
-
-    for decision in decisions:
-        decision_id = decision["id"]
-        if decision["unit_id"] not in unit_by_id:
-            errors.append(f"{decision_id}: unknown requirement unit {decision['unit_id']}")
-        if decision["status"] == "assumed" and not decision.get("rationale", "").strip():
-            errors.append(f"{decision_id}: assumed decision requires rationale")
-
-    root = test_points["tree"]
-    if root["id"] != "TP-ROOT" or root["kind"] != "root":
-        errors.append("test-point tree root must use id TP-ROOT and kind root")
-
-    referenced_units: set[str] = set()
-    leaf_count = 0
-    for node in nodes:
-        node_id = node["id"]
-        if not node["children"]:
-            leaf_count += 1
-        if node is root:
-            continue
-        if node["kind"] == "root" or node_id == "TP-ROOT":
-            errors.append(f"{node_id}: only the tree root may use root identity or kind")
-        if not node["requirement_unit_refs"]:
-            errors.append(f"{node_id}: non-root test point requires a requirement-unit reference")
-        if not node["trace_refs"]:
-            errors.append(f"{node_id}: non-root test point requires a source or decision reference")
-        if node["status"] == "assumed" and not node.get("rationale", "").strip():
-            errors.append(f"{node_id}: assumed test point requires rationale")
-        for unit_id in node["requirement_unit_refs"]:
-            unit = unit_by_id.get(unit_id)
-            if unit is None:
-                errors.append(f"{node_id}: unknown requirement unit {unit_id}")
-            elif unit["status"] == "excluded":
-                errors.append(f"{node_id}: excluded requirement unit {unit_id} cannot produce test points")
-            else:
-                referenced_units.add(unit_id)
-        for trace_ref in node["trace_refs"]:
-            root_ref = _root_reference(trace_ref)
-            if root_ref not in source_ids and root_ref not in decision_ids:
-                errors.append(f"{node_id}: unknown source or decision reference {trace_ref}")
-
-    if leaf_count == 0:
-        errors.append("test-point tree requires at least one leaf")
-    for unit in units:
-        if final and unit["status"] != "excluded" and unit["id"] not in referenced_units:
-            errors.append(f"{unit['id']}: included requirement unit is not represented in the test-point tree")
-
-    if context is not None:
-        from design_context import validate_design_context_data
-        validate_design_context_data(context, final=final)
-        from requirement_readiness import readiness_errors, point_decisions, point_units
-        errors.extend(readiness_errors(context, confirmed=True, final=final))
-        from requirement_coverage import plan_digest
-        if final and (context["coverage_plan"]["status"] != "frozen" or context["coverage_plan"].get("sha256") != plan_digest(context)):
-            errors.append("final test points require a frozen, unchanged coverage plan")
-        if any(context["project"][key] != test_points["project"][key] for key in ("name", "artifact_id")):
-            errors.append("design context project does not match test points")
-        from artifact_language import output_language
-        if output_language(context) != output_language(test_points):
-            errors.append("project.output_language differs between context and test points")
-        context_sources = {item["id"]: item for item in context["sources"]}
-        if set(context_sources) != source_ids:
-            errors.append("design context source IDs do not match test points")
-        for source in sources:
-            original = context_sources.get(source["id"], {})
-            if any(original.get(key) != value for key, value in source.items()):
-                errors.append(f"{source['id']}: source metadata differs from design context")
-        if point_decisions(context) != decisions:
-            errors.append("test-point decisions differ from design context")
-        if point_units(context) != units:
-            errors.append("test-point requirement units differ from the current business understanding")
-        rules = {item["id"]: item for item in context["rules"]}
-        leaves = {node["id"]: node for node in nodes if not node["children"]}
-        from design_methods import derivation_links
-        errors.extend(derivation_links(context, leaves, final=final))
-        anchors = {f"{s['source_id']}#{s['anchor']}" for s in context["segments"] if s["read_status"] == "read" and s["disposition"] != "excluded"}
-        included_sources = {s["id"] for s in context["sources"] if s["scope"] == "included"}
-        for node in nodes:
-            if not node["children"]:
-                related = [rules[rid] for rid in node.get("rule_refs", []) if rid in rules]
-                segment_ids = {sid for r in related for sid in r["segment_refs"]}
-                allowed = {ref for r in related for ref in r["decision_refs"]}
-                for s in context["segments"]:
-                    if s["id"] in segment_ids:
-                        allowed.update((s["source_id"], f"{s['source_id']}#{s['anchor']}"))
-                if not set(node["trace_refs"]) <= allowed:
-                    errors.append(node["id"] + ": leaf cites source/decision unrelated to its business rules")
-            for trace in node["trace_refs"]:
-                if trace.startswith("SRC-") and _root_reference(trace) not in included_sources:
-                    errors.append(f"{node['id']}: trace references excluded source {trace}")
-                if trace.startswith("SRC-") and "#" in trace and trace not in anchors:
-                    errors.append(f"{node['id']}: source anchor is not inventoried: {trace}")
-            for rid in node.get("rule_refs", []):
-                if rid not in rules or rules[rid]["status"] == "excluded":
-                    errors.append(f"{node['id']}: unknown or excluded business rule {rid}")
-        covered_rules: set[str] = set()
-        for rule in rules.values():
-            for dimension in rule["coverage"]:
-                for pid in dimension["test_point_refs"]:
-                    if pid not in leaves:
-                        errors.append(f"{rule['id']}: coverage references unknown or non-leaf point {pid}")
-                    elif rule["id"] not in leaves[pid].get("rule_refs", []):
-                        errors.append(f"{pid}: coverage rule is not referenced by leaf {rule['id']}")
-                    else:
-                        covered_rules.add(rule["id"])
-            if final and rule["status"] != "excluded" and rule["id"] not in covered_rules:
-                errors.append(f"{rule['id']}: included business rule has no leaf coverage")
-        coverage_pairs = {(r["id"], p) for r in rules.values() for d in r["coverage"] for p in d["test_point_refs"]}
-        for pid, leaf in leaves.items():
-            for rid in leaf.get("rule_refs", []):
-                if final and (rid, pid) not in coverage_pairs:
-                    errors.append(f"{pid}: leaf is absent from rule coverage {rid}")
-
-    if errors:
-        raise ValidationFailure(errors)
+def validate_test_points_data(test_points, *, final=True):
+    from design_state import validate_structure
+    validate_structure(test_points, final=final, require_tree=True)
 
 
 @operation
-def validate_test_points_file(path: Path, *, final: bool = True) -> dict[str, Any]:
-    test_points = load_json(path)
-    validate_test_points_data(test_points, final=final)
-    from design_context import validate_design_context_file
-    context_path = path.parent / test_points["design_context_baseline"]["path"]
-    if not context_path.is_file() or sha256_file(context_path) != test_points["design_context_baseline"]["sha256"]:
-        raise ValidationFailure(["design_context_baseline.sha256 does not match adjacent design-context.json"])
-    context = validate_design_context_file(context_path, final=final)
-    validate_test_points_data(test_points, context, final=final)
-    return test_points
+def validate_test_points_file(path, *, final=True):
+    design = load_json(path)
+    validate_test_points_data(design, final=final)
+    return design
 
 
 @checked
-def validate_manifest_data(manifest: Any, test_points: dict[str, Any] | None = None, *, final: bool = True, _authoring: bool = False) -> None:
+def validate_manifest_data(manifest: Any, *, final: bool = True, _authoring: bool = False, _import_only: bool = False) -> None:
+    if _import_only and (final or _authoring):
+        raise ValidationFailure(['import inspection cannot authorize design or a final baseline'])
     if _authoring and final:
         raise ValidationFailure(['authoring preflight cannot validate a final baseline'])
-    errors = schema_errors(manifest, MANIFEST_SCHEMA_PATH)
-    if errors or not isinstance(manifest, dict):
-        raise ValidationFailure(errors or ["$: manifest must be an object"])
+    from prepare_execution_profile import is_external, validate_input_structure
+    external = is_external(manifest)
+    if external:
+        validate_input_structure(manifest)
+    else:
+        from design_state import validate_structure
+        validate_structure(manifest, final=final, require_tree=manifest.get('stage') != 'clarification')
     from draft_design import is_draft, pending_errors
-    if final and is_draft(manifest):
-        errors.append('draft cases cannot enter execution; resolve questions with Designer')
-    errors.extend(pending_errors(manifest['cases'], final=final or not is_draft(manifest)))
+    errors = pending_errors(manifest['cases'], final=final or not is_draft(manifest),
+                            questions={q['id'] for q in manifest.get('questions', []) if q['status'] == 'open'})
+    test_points = manifest if 'tree' in manifest else None
 
     sources = manifest["sources"]
     decisions = manifest["decisions"]
     targets = manifest["project"]["targets"]
     runtime_requirements = manifest["runtime_requirements"]
     cases = manifest["cases"]
+    from testing_scope import case_scope_errors
+    for case in cases:
+        if not _import_only:
+            errors.extend(case_scope_errors(case))
+        for prerequisite in case.get('scope_review', {}).get('human_prerequisites', []):
+            ref = prerequisite['runtime_requirement_ref']
+            requirement = next((r for r in runtime_requirements if r['id'] == ref), {})
+            if ref not in case['runtime_requirement_refs'] or requirement.get('collection') != 'user-input':
+                errors.append(case['id'] + ': excluded-business prerequisite must reference a human-supplied runtime requirement: ' + ref)
 
     for label, values in (
         ("source", [item["id"] for item in sources]),
@@ -308,10 +174,7 @@ def validate_manifest_data(manifest: Any, test_points: dict[str, Any] | None = N
     runtime_requirement_by_id = {item["id"]: item for item in runtime_requirements}
     case_ids = {item["id"] for item in cases}
 
-    from design_methods import review_errors
     errors.extend(review_errors(manifest["review"], final=final))
-    from design_review import case_review_errors
-    errors.extend(case_review_errors(manifest, final=final))
     if final and (manifest["review"]["status"] != "confirmed" or not manifest["review"].get("reviewed_at")):
         errors.append("case design review is pending; reconcile Excel edits and review before execution")
 
@@ -338,41 +201,6 @@ def validate_manifest_data(manifest: Any, test_points: dict[str, Any] | None = N
     leaf_test_point_ids: set[str] = set()
     leaf_expectations: dict[str, str] = {}
     if test_points is not None:
-        validate_test_points_data(test_points, final=final, _authoring=_authoring)
-        if is_draft(manifest) != is_draft(test_points):
-            errors.append('manifest stage differs from test points')
-        for key in ("name", "artifact_id", "requirement", "baseline"):
-            if manifest["project"][key] != test_points["project"][key]:
-                errors.append(f"project.{key} does not match test-points.json")
-        from artifact_language import output_language
-        if output_language(manifest) != output_language(test_points):
-            errors.append("project.output_language does not match test-points.json")
-        if {item["id"] for item in sources} != {item["id"] for item in test_points["sources"]}:
-            errors.append("manifest source IDs do not match test-points.json")
-        if {item["id"] for item in decisions} != {item["id"] for item in test_points["decisions"]}:
-            errors.append("manifest decision IDs do not match test-points.json")
-        if {item["id"] for item in targets} != {item["id"] for item in test_points["project"]["targets"]}:
-            errors.append("manifest target IDs do not match test-points.json")
-        point_sources = {item["id"]: item for item in test_points["sources"]}
-        for source in sources:
-            if point_sources.get(source["id"]) != source:
-                errors.append(f"{source['id']}: manifest source differs from test-points.json")
-        point_decisions = {item["id"]: item for item in test_points["decisions"]}
-        for decision in decisions:
-            baseline_decision = point_decisions.get(decision["id"], {})
-            for key in ("topic", "resolution", "status", "rationale"):
-                if decision.get(key) != baseline_decision.get(key):
-                    errors.append(f"{decision['id']}: manifest decision.{key} differs from test-points.json")
-            if decision.get('evidence_kind', 'dialogue') != baseline_decision.get('evidence_kind', 'dialogue'):
-                errors.append(f"{decision['id']}: manifest decision evidence kind differs from test-points.json")
-            if baseline_decision.get('evidence_kind') == 'document':
-                for key in ('unit_id', 'requirement_refs', 'approval_refs', 'approved_by', 'applicability', 'question_id', 'question_event_ref'):
-                    if decision.get(key) != baseline_decision.get(key):
-                        errors.append(f"{decision['id']}: manifest document decision.{key} differs from test-points.json")
-        point_targets = {item["id"]: item for item in test_points["project"]["targets"]}
-        for target in targets:
-            if point_targets.get(target["id"]) != target:
-                errors.append(f"{target['id']}: manifest target differs from test-points.json")
         leaf_test_point_ids = {
             node["id"] for node in walk_test_points(test_points["tree"]) if not node["children"]
         }
@@ -398,6 +226,11 @@ def validate_manifest_data(manifest: Any, test_points: dict[str, Any] | None = N
             root_ref = _root_reference(source_ref)
             if root_ref not in source_ids and root_ref not in decision_ids:
                 errors.append(f"{case_id}: unknown source or decision reference {source_ref}")
+            if root_ref in source_ids:
+                source = next(s for s in sources if s['id'] == root_ref)
+                anchor = source_ref.partition('#')[2]
+                if source['scope'] != 'included' or source['read_status'] != 'read' or (anchor and anchor not in {x['anchor'] for x in source['excerpts']}):
+                    errors.append(f'{case_id}: case source anchor is unread, excluded or unknown: {source_ref}')
 
         for requirement_id in case["runtime_requirement_refs"]:
             requirement = runtime_requirement_by_id.get(requirement_id)
@@ -450,7 +283,7 @@ def validate_manifest_data(manifest: Any, test_points: dict[str, Any] | None = N
                     leaf = leaf_by_id.get(pid, {})
                     if (assertion.get('status') == 'pending') != (leaf.get('status') == 'pending') or set(assertion.get('question_refs', [])) != set(leaf.get('question_refs', [])):
                         errors.append(assertion['id'] + ': pending assertion and leaf question references disagree')
-            if (final or is_draft(manifest)) and test_points is not None:
+            if not _import_only and test_points is not None:
                 for pid in assertion["test_point_refs"]:
                     if pid in leaf_expectations and assertion.get("expected") != leaf_expectations[pid]:
                         errors.append(f"{case_id}/{assertion['id']}: assertion expectation differs from confirmed leaf {pid}; reconcile the business baseline before final export")
@@ -519,31 +352,12 @@ def validate_manifest_data(manifest: Any, test_points: dict[str, Any] | None = N
 
 
 @operation
-def validate_manifest_file(path: Path, *, final: bool = True) -> dict[str, Any]:
+def validate_manifest_file(path: Path, *, final: bool = True, _import_only: bool = False) -> dict[str, Any]:
     manifest = load_json(path)
-    validate_manifest_data(manifest, final=final)
-    baseline = manifest["test_points_baseline"]
-    test_points_path = (path.parent / baseline["path"]).resolve()
-    try:
-        test_points_path.relative_to(path.parent.resolve())
-    except ValueError as exc:
-        raise ValidationFailure(["test_points_baseline.path escapes the artifact directory"]) from exc
-    if not test_points_path.is_file():
-        raise ValidationFailure([f"test-point baseline does not exist: {test_points_path}"])
-    if sha256_file(test_points_path) != baseline["sha256"]:
-        raise ValidationFailure(["test_points_baseline.sha256 does not match test-points.json"])
-    test_points = validate_test_points_file(test_points_path, final=final)
-    validate_manifest_data(manifest, test_points, final=final)
-    context = load_json(path.parent / "design-context.json")
-    anchors = {f"{s['source_id']}#{s['anchor']}" for s in context["segments"] if s["read_status"] == "read" and s["disposition"] != "excluded"}
-    included_sources = {s["id"] for s in context["sources"] if s["scope"] == "included"}
-    errors = []
-    for case in manifest["cases"]:
-        for reference in case["source_refs"]:
-            if reference.startswith("SRC-") and (_root_reference(reference) not in included_sources or ("#" in reference and reference not in anchors)):
-                errors.append(f"{case['id']}: case source anchor is unread, excluded or not inventoried: {reference}")
-    if errors:
-        raise ValidationFailure(errors)
+    validate_manifest_data(manifest, final=final, _import_only=_import_only)
+    from prepare_execution_profile import is_external, validate_input_files
+    if is_external(manifest):
+        validate_input_files(manifest, path)
     return manifest
 
 
@@ -573,7 +387,7 @@ def _safe_evidence_path(base_dir: Path, relative_path: str) -> Path | None:
     return candidate
 
 
-def runtime_requirement_ids_for_pair(manifest: dict[str, Any], case: dict[str, Any], target_id: str) -> set[str]:
+def runtime_requirement_ids_for_pair(case: dict[str, Any], target_id: str) -> set[str]:
     automation = next(item for item in case["automation"] if item["target_id"] == target_id)
     return set(case["runtime_requirement_refs"]) | set(automation["runtime_requirement_refs"])
 
@@ -587,7 +401,7 @@ def expected_runtime_requirement_ids(manifest: dict[str, Any], suite: str, targe
         for target_id in set(case["applicable_targets"]) & selected_targets:
             automation = next(item for item in case["automation"] if item["target_id"] == target_id)
             if automation["feasibility"] != "manual":
-                requirement_ids.update(runtime_requirement_ids_for_pair(manifest, case, target_id))
+                requirement_ids.update(runtime_requirement_ids_for_pair(case, target_id))
     return requirement_ids
 
 
@@ -602,8 +416,11 @@ def validate_execution_profile_data(
 
     if profile["manifest_sha256"] != sha256_file(manifest_path):
         errors.append("manifest_sha256 does not match the supplied manifest")
-    workbook_path = case_workbook_path(manifest_path, profile["suite"])
-    if not workbook_path.is_file() or profile["case_workbook_sha256"] != sha256_file(workbook_path):
+    from prepare_execution_profile import case_input_digest
+    try:
+        if profile["case_workbook_sha256"] != case_input_digest(manifest, manifest_path, profile["suite"]):
+            errors.append("case_workbook_sha256 does not match selected case input")
+    except FileNotFoundError:
         errors.append("case_workbook_sha256 does not match selected suite workbook")
 
     target_by_id = {item["id"]: item for item in manifest["project"]["targets"]}
@@ -630,6 +447,9 @@ def validate_execution_profile_data(
         errors.append(f"unexpected runtime binding for {requirement_id}")
 
     requirement_by_id = {item["id"]: item for item in manifest["runtime_requirements"] + profile.get("discovered_requirements", [])}
+    human_prerequisites = {p['runtime_requirement_ref'] for c in manifest['cases']
+                           if profile['suite'] in c['suite_membership'] and set(profile['targets']) & set(c['applicable_targets'])
+                           for p in c.get('scope_review', {}).get('human_prerequisites', [])}
     for binding in profile["bindings"]:
         requirement_id = binding["requirement_id"]
         requirement = requirement_by_id.get(requirement_id)
@@ -637,6 +457,8 @@ def validate_execution_profile_data(
             continue
         status = binding["status"]
         if status == "resolved":
+            if requirement_id in human_prerequisites and binding.get('source') != 'user-input':
+                errors.append(requirement_id + ': excluded-business prerequisite requires human-supplied preparation')
             if not binding.get("source"):
                 errors.append(f"{requirement_id}: resolved binding requires source")
             if requirement["sensitive"]:
@@ -666,8 +488,8 @@ def validate_execution_profile_file(
     manifest_path: Path,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     manifest = validate_manifest_file(manifest_path)
-    from case_workbook import validate_case_workbooks
-    validate_case_workbooks(manifest_path)
+    from prepare_execution_profile import validate_case_inputs
+    validate_case_inputs(manifest, manifest_path)
     profile = load_json(profile_path)
     validate_execution_profile_data(profile, manifest, manifest_path)
     referenced_manifest = (profile_path.parent / profile["manifest_path"]).resolve()
@@ -690,8 +512,11 @@ def validate_results_data(
     run = results["run"]
     if run["manifest_sha256"] != sha256_file(manifest_path):
         errors.append("run.manifest_sha256 does not match the supplied manifest")
-    workbook_path = case_workbook_path(manifest_path, run["suite"])
-    if not workbook_path.is_file() or run["case_workbook_sha256"] != sha256_file(workbook_path):
+    from prepare_execution_profile import case_input_digest
+    try:
+        if run["case_workbook_sha256"] != case_input_digest(manifest, manifest_path, run["suite"]):
+            errors.append("run.case_workbook_sha256 does not match selected case input")
+    except FileNotFoundError:
         errors.append("run.case_workbook_sha256 does not match selected suite workbook")
 
     try:
@@ -759,7 +584,7 @@ def validate_results_data(
             from execution_readiness import pair_requirements
             unresolved = sorted(
                 requirement_id
-                for requirement_id in pair_requirements(manifest, execution_profile, case, target_id)
+                for requirement_id in pair_requirements(execution_profile, case, target_id)
                 if binding_status.get(requirement_id) != "resolved"
             )
             if unresolved:
@@ -783,6 +608,20 @@ def validate_results_data(
         for aid in sorted(set(submitted) - set(planned)):
             errors.append(f"{case_id}/{target_id}: unknown or inapplicable assertion {aid}")
         evidence_by_id = {e["id"]: e for e in result["evidence"]}
+        if result.get("direct_execution") or (run.get("execution_mode") == "direct" and result["attempts"]):
+            try:
+                from observation_checks import direct_execution_issues
+                from execution_readiness import require_ready
+                if run.get("execution_mode") != "direct" or results["schema_version"] != "1.4":
+                    raise ValueError("direct execution requires a current direct invocation")
+                require_ready(execution_profile, case_id, target_id)
+                issues = direct_execution_issues(result, case, run, evidence_base_dir)
+                if status == "passed" and issues:
+                    raise ValueError("; ".join(issues))
+            except (ValueError, KeyError, TypeError, StopIteration) as exc:
+                errors.append(f"{case_id}/{target_id}: invalid direct execution: {exc}")
+        elif results["schema_version"] == "1.4" and result["attempts"] and not result.get("native_test"):
+            errors.append(f"{case_id}/{target_id}: executed result lacks direct or native execution evidence")
         if result.get("native_test") and evidence_base_dir is not None:
             link = result["native_test"]
             receipt_path = _safe_evidence_path(evidence_base_dir, link["receipt_path"])
@@ -799,7 +638,7 @@ def validate_results_data(
                         if receipt["profile_sha256"] != run["execution_profile_sha256"] or receipt["manifest_sha256"] != run["manifest_sha256"]:
                             raise ValueError("native receipt baseline mismatch")
                         from execution_readiness import require_ready
-                        require_ready(execution_profile, manifest, case_id, target_id)
+                        require_ready(execution_profile, case_id, target_id)
                         binding = next(b for b in receipt["bindings"] if (b["case_id"], b["target_id"]) == (case_id,target_id))
                         events = [json.loads(line) for line in receipt_file(evidence_base_dir, receipt, "observations").read_text(encoding="utf-8").splitlines()]
                         validate_lifecycle_result(receipt, events, binding, result)
@@ -952,13 +791,3 @@ def write_bytes_atomic(path: Path, content: bytes) -> None:
         except OSError:
             pass
         raise
-
-
-def md_cell(value: Any) -> str:
-    return str(value).replace("|", "\\|").replace("\r", " ").replace("\n", "<br>")
-
-
-def md_list(values: list[str], empty: str = "无") -> str:
-    if not values:
-        return empty
-    return "\n".join(f"- {value}" for value in values)

@@ -1,7 +1,6 @@
 """Bilingual artifact round trips, literal preservation and legacy compatibility."""
 import copy
 import io
-import json
 import re
 import sys
 import tempfile
@@ -12,11 +11,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / p) for p in ("tooling/runtime", "skills/wewo-qa-case-designer/scripts", "skills/wewo-qa-case-executor/scripts", "tests")]
 from openpyxl import load_workbook
-from artifact_factory import artifact_set, seal_synthetic_points, seal_synthetic_cases
-from artifact_tools import ValidationFailure, validate_test_points_data, validate_manifest_data
+from artifact_factory import artifact_set, seal_synthetic_cases
+from artifact_tools import ValidationFailure
 from artifact_language import output_language
 from case_workbook import read_case_workbook, comparison_cells, comparison_value, render_case_workbook
-from design_context import requirement_digest
 from render_test_points_xmind import render_xmind_bytes
 
 
@@ -81,7 +79,7 @@ class ArtifactLanguageTests(unittest.TestCase):
                     self.assertEqual(comparison_value(*cells, language), {"expected_value":value})
             self.assertEqual(comparison_value(*comparison_cells({}, language), language), {})
 
-    def test_default_chinese_and_existing_format_13_still_import(self):
+    def test_default_chinese_and_older_format_requires_explicit_migration(self):
         _, _, manifest, _ = artifact_set(self.root)
         self.assertEqual(output_language(manifest), "zh-CN")
         path = self.root / "test-cases.full.xlsx"
@@ -100,9 +98,10 @@ class ArtifactLanguageTests(unittest.TestCase):
                 break
         book.save(path)
         book.close()
-        candidate, original, _ = read_case_workbook(path)
-        self.assertEqual(candidate, manifest)
-        self.assertEqual(original, manifest)
+        before = path.read_bytes()
+        with self.assertRaisesRegex(ValidationFailure, 'matching runtime before migrating'):
+            read_case_workbook(path)
+        self.assertEqual(path.read_bytes(), before)
 
     def test_tampered_locale_cannot_reinterpret_an_english_workbook(self):
         self.english()
@@ -139,23 +138,14 @@ class ArtifactLanguageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValidationFailure, "formulas are not allowed"):
             read_case_workbook(path)
 
-    def test_language_must_agree_across_baselines(self):
-        context, points, manifest, _ = self.english()
-        points["project"]["output_language"] = "zh-CN"
-        seal_synthetic_points(points)
-        with self.assertRaisesRegex(ValidationFailure, "output_language"):
-            validate_test_points_data(points, context)
-        with self.assertRaisesRegex(ValidationFailure, "output_language"):
-            validate_manifest_data(manifest, points)
-        context["project"]["output_language"] = "zh-CN"
-        with self.assertRaises(ValidationFailure):
-            render_case_workbook(manifest, "0" * 64, {}, context)
-
-    def test_language_change_preserves_business_confirmation(self):
-        context, _, _, _ = artifact_set(self.root)
-        original = requirement_digest(context)
-        context["project"]["output_language"] = "en"
-        self.assertEqual(requirement_digest(context), original)
+    def test_language_change_preserves_actual_business_confirmation(self):
+        from design_state import apply_design
+        from artifact_tools import sha256_file
+        design, _, _, path = artifact_set(self.root)
+        original = copy.deepcopy(design['confirmation'])
+        design['project']['output_language'] = 'en'
+        changed = apply_design(path, design, base_sha256=sha256_file(path), review_notes='Synthetic review of output language only.')
+        self.assertEqual(changed['confirmation'], original)
 
     def test_both_xmind_formats_localize_generated_text_and_preserve_literals(self):
         _, points, _, _ = self.english()
@@ -182,11 +172,11 @@ class ArtifactLanguageTests(unittest.TestCase):
             output_language({"project":{"output_language":"unsupported"}})
 
     def test_empty_english_smoke_view_remains_a_named_workbook(self):
-        context, _, manifest, _ = self.english()
+        _, _, manifest, _ = self.english()
         for case in manifest["cases"]:
             case["suite_membership"] = ["full"]
         seal_synthetic_cases(manifest)
-        book = load_workbook(io.BytesIO(render_case_workbook(manifest, "0" * 64, {}, context, "smoke")))
+        book = load_workbook(io.BytesIO(render_case_workbook(manifest, "0" * 64, {}, "smoke")))
         try:
             self.assertEqual(book["Test Cases"].max_row, 1)
             instructions = dict(book['Instructions'].iter_rows(min_row=2, values_only=True))

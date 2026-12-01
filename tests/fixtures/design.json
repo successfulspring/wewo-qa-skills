@@ -1,5 +1,5 @@
 {
-  "schema_version": "1.7",
+  "schema_version": "3.0",
   "generated_at": "2026-09-04T10:00:00+08:00",
   "project": {
     "name": "示例会员系统",
@@ -46,7 +46,23 @@
       "locator": "https://alidocs.dingtalk.com/example",
       "version": "评审版 1.0",
       "retrieved_at": "2026-09-04T09:00:00+08:00",
-      "authority": "authoritative"
+      "authority": "authoritative",
+      "scope": "included",
+      "read_status": "read",
+      "excerpts": [
+        {
+          "anchor": "正常登录流程",
+          "content": "登录页结束加载并进入会员首页，页面显示该账号的会员昵称"
+        },
+        {
+          "anchor": "安全保护",
+          "content": "第五次失败后显示账号已锁定 15 分钟，继续提交不会进入会员首页"
+        },
+        {
+          "anchor": "输入校验",
+          "content": "密码输入框显示必填提示，页面停留在登录页且不会建立登录会话"
+        }
+      ]
     }
   ],
   "decisions": [
@@ -55,13 +71,12 @@
       "topic": "连续失败后的行为",
       "resolution": "连续输错 5 次后锁定账号 15 分钟",
       "status": "confirmed",
-      "rationale": "产品负责人选择 B 并确认"
+      "rationale": "产品负责人选择 B 并确认",
+      "evidence_ref": "synthetic://answer/1",
+      "response_text": "[SYNTHETIC] B。此夹具只验证所列观测，其他完整登录场景不在夹具范围。",
+      "question_id": "Q-RU002-01"
     }
   ],
-  "test_points_baseline": {
-    "path": "test-points.json",
-    "sha256": "c8670fedee5c957049885ea9ac9fd8b0f8d607322238110207a77cb004d2f710"
-  },
   "runtime_requirements": [
     {
       "id": "RT-ENV-BASE-URL",
@@ -247,7 +262,14 @@
             "timing": "After the indicated step completes and the stated UI outcome is observable."
           }
         }
-      ]
+      ],
+      "scope_review": {
+        "policy": "company-v1",
+        "category": "internal",
+        "reason": "Synthetic internal operator login; no economic, Sage or commerce customer actions in setup, assertions or cleanup.",
+        "human_prerequisites": []
+      },
+      "suite_rationale": "Core login availability for the synthetic smoke and regression fixture."
     },
     {
       "id": "QA-LOGIN-002",
@@ -374,7 +396,14 @@
             "timing": "After the indicated step completes and the stated UI outcome is observable."
           }
         }
-      ]
+      ],
+      "scope_review": {
+        "policy": "company-v1",
+        "category": "internal",
+        "reason": "Synthetic internal operator login; no economic, Sage or commerce customer actions in setup, assertions or cleanup.",
+        "human_prerequisites": []
+      },
+      "suite_rationale": "Related login rejection risk for regression."
     },
     {
       "id": "QA-LOGIN-003",
@@ -496,41 +525,179 @@
             "timing": "After the indicated step completes and the stated UI outcome is observable."
           }
         }
-      ]
+      ],
+      "scope_review": {
+        "policy": "company-v1",
+        "category": "internal",
+        "reason": "Synthetic internal operator login; no economic, Sage or commerce customer actions in setup, assertions or cleanup.",
+        "human_prerequisites": []
+      },
+      "suite_rationale": "Additional in-scope login behavior in full coverage."
     }
   ],
   "review": {
     "status": "confirmed",
     "reviewed_at": "2026-09-04T10:00:00+08:00",
-    "checks": [
-      "source-fidelity",
-      "coverage",
-      "executability",
-      "oracle-consistency"
-    ],
     "findings": [],
-    "case_checks": [
+    "notes": "Synthetic fixture review: source conditions, executable steps and suite membership checked; not a live product result."
+  },
+  "tree": {
+    "id": "TP-ROOT",
+    "title": "会员登录体验升级测试点",
+    "kind": "root",
+    "status": "confirmed",
+    "trace_refs": [],
+    "children": [
       {
-        "case_id": "QA-LOGIN-001",
-        "snapshot_sha256": "e4faa79272765e83d1a02cc02e01bd183a85f40abcc34ed7875bef0f53c17bae",
-        "walkthrough": "Synthetic fixture author checks the declared preparation and steps for QA-LOGIN-001; no product execution or user approval.",
-        "oracle_basis": "Synthetic benchmark observations: TP-LOGIN-SUCCESS, TP-LOGIN-NICKNAME",
-        "suite_reason": "Synthetic suite intersection for validator tests; not a real risk assessment: smoke, regression, full"
-      },
-      {
-        "case_id": "QA-LOGIN-002",
-        "snapshot_sha256": "45f4fce564154d456549128f1125cf07c2cf8dd92b1f04d3749e2b06a8fbf85e",
-        "walkthrough": "Synthetic fixture author checks the declared preparation and steps for QA-LOGIN-002; no product execution or user approval.",
-        "oracle_basis": "Synthetic benchmark observations: TP-LOGIN-LOCKOUT, TP-LOGIN-LOCKED-RETRY",
-        "suite_reason": "Synthetic suite intersection for validator tests; not a real risk assessment: regression, full"
-      },
-      {
-        "case_id": "QA-LOGIN-003",
-        "snapshot_sha256": "59aed524f367bb62ff52c4a2479db44394db394f72e55b56dfcb098a2208d25b",
-        "walkthrough": "Synthetic fixture author checks the declared preparation and steps for QA-LOGIN-003; no product execution or user approval.",
-        "oracle_basis": "Synthetic benchmark observations: TP-LOGIN-PASSWORD-REQUIRED, TP-LOGIN-STAY, TP-LOGIN-NOSESSION",
-        "suite_reason": "Synthetic suite intersection for validator tests; not a real risk assessment: full"
+        "id": "TP-LOGIN",
+        "title": "会员登录",
+        "kind": "module",
+        "status": "confirmed",
+        "trace_refs": [
+          "SRC-001"
+        ],
+        "children": [
+          {
+            "id": "TP-LOGIN-SUCCESS",
+            "title": "测试环境可用 → Member home is visible",
+            "kind": "flow",
+            "status": "confirmed",
+            "trace_refs": [
+              "SRC-001#正常登录流程"
+            ],
+            "automation_candidate": true,
+            "children": [],
+            "verification": {
+              "condition": "测试环境可用",
+              "action": "打开登录入口并输入有效会员账号和密码后提交",
+              "expected": "Member home is visible"
+            }
+          },
+          {
+            "id": "TP-LOGIN-NICKNAME",
+            "title": "测试环境可用 → Nickname matches selected member",
+            "kind": "flow",
+            "status": "confirmed",
+            "trace_refs": [
+              "SRC-001#正常登录流程"
+            ],
+            "automation_candidate": true,
+            "children": [],
+            "verification": {
+              "condition": "测试环境可用",
+              "action": "打开登录入口并输入有效会员账号和密码后提交",
+              "expected": "Nickname matches selected member"
+            }
+          },
+          {
+            "id": "TP-LOGIN-LOCKOUT",
+            "title": "存在专用且未锁定的会员测试账号 → 第五次失败后显示账号已锁定 15 分钟",
+            "kind": "state",
+            "status": "confirmed",
+            "trace_refs": [
+              "DEC-001"
+            ],
+            "automation_candidate": true,
+            "children": [],
+            "verification": {
+              "condition": "存在专用且未锁定的会员测试账号",
+              "action": "连续五次输入错误密码并提交",
+              "expected": "第五次失败后显示账号已锁定 15 分钟"
+            }
+          },
+          {
+            "id": "TP-LOGIN-LOCKED-RETRY",
+            "title": "专用账号已锁定且仍处于已确认的15分钟锁定期 → 锁定期间继续提交后不会进入会员首页",
+            "kind": "state",
+            "status": "confirmed",
+            "trace_refs": [
+              "DEC-001"
+            ],
+            "automation_candidate": true,
+            "children": [],
+            "verification": {
+              "condition": "专用账号已锁定且仍处于已确认的15分钟锁定期",
+              "action": "继续提交登录",
+              "expected": "锁定期间继续提交后不会进入会员首页"
+            }
+          },
+          {
+            "id": "TP-LOGIN-PASSWORD-REQUIRED",
+            "title": "登录页可访问 → 密码输入框显示必填提示",
+            "kind": "negative",
+            "status": "confirmed",
+            "trace_refs": [
+              "SRC-001#输入校验"
+            ],
+            "automation_candidate": true,
+            "children": [],
+            "verification": {
+              "condition": "登录页可访问",
+              "action": "输入会员账号、保持密码为空并尝试提交",
+              "expected": "密码输入框显示必填提示"
+            }
+          },
+          {
+            "id": "TP-LOGIN-STAY",
+            "title": "登录页可访问 → 页面停留在登录页",
+            "kind": "negative",
+            "status": "confirmed",
+            "trace_refs": [
+              "SRC-001#输入校验"
+            ],
+            "automation_candidate": true,
+            "children": [],
+            "verification": {
+              "condition": "登录页可访问",
+              "action": "输入会员账号、保持密码为空并尝试提交",
+              "expected": "页面停留在登录页"
+            }
+          },
+          {
+            "id": "TP-LOGIN-NOSESSION",
+            "title": "登录页可访问 → 不会建立登录会话",
+            "kind": "negative",
+            "status": "confirmed",
+            "trace_refs": [
+              "SRC-001#输入校验"
+            ],
+            "automation_candidate": true,
+            "children": [],
+            "verification": {
+              "condition": "登录页可访问",
+              "action": "输入会员账号、保持密码为空并尝试提交",
+              "expected": "不会建立登录会话"
+            }
+          }
+        ]
       }
     ]
-  }
+  },
+  "questions": [
+    {
+      "id": "Q-RU002-01",
+      "description": "连续失败如何处理？",
+      "impact": "锁定预期",
+      "source_refs": [
+        "SRC-001"
+      ],
+      "status": "resolved",
+      "answers": [
+        {
+          "evidence_ref": "synthetic://answer/1",
+          "text": "[SYNTHETIC] 五次失败锁定十五分钟。",
+          "recorded_at": "2026-09-04T09:55:00+08:00"
+        }
+      ],
+      "resolution": "连续输错 5 次后锁定账号 15 分钟"
+    }
+  ],
+  "exclusions": [],
+  "confirmation": {
+    "scope": "[SYNTHETIC] 仅验证有效登录的首页及昵称、第五次失败后的锁定提示和不进入首页、空密码的提示与不建立会话。此为维护夹具，并非完整登录需求。",
+    "text": "[SYNTHETIC] 确认上述有限的观测夹具范围。",
+    "evidence_ref": "synthetic://confirm/1",
+    "recorded_at": "2026-09-04T09:55:00+08:00"
+  },
+  "stage": "final"
 }

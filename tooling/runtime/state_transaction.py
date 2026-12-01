@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import uuid
 
-from artifact_tools import ValidationFailure, sha256_file, write_bytes_atomic
+from artifact_tools import ValidationFailure, write_bytes_atomic
 from validation_session import current
 
 

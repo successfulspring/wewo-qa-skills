@@ -8,111 +8,94 @@ import sys
 from pathlib import Path
 
 from openpyxl import Workbook
-from openpyxl.styles import PatternFill
+from openpyxl.styles import Alignment, Font, PatternFill
 
 from artifact_language import ArtifactText, output_language
 from artifact_layout import clarification_workbook_path
 from artifact_tools import ValidationFailure, sha256_file, validate_manifest_file, write_bytes_atomic
-from design_context import validate_design_context_file
-from draft_design import question_rows, question_refs
-from requirement_readiness import dialogue_links, readiness_errors
+from draft_design import question_refs
 from xlsx_support import load_case_excel, text_cell, workbook_bytes
 from validation_session import operation
 
 
-HEADERS = ['疑问编号', '需求追溯', '待确认内容', '影响', '规则编号', '测试点编号', '用例编号',
-           '可选处理方式', '澄清状态', '答复内容', '处理结论', '答复依据', '阻塞整体确认']
-ANSWER = HEADERS.index('答复内容')
+HEADERS = ['编号', '需要你确认的问题', '你的答复', '状态', '确认结果']
+LEGACY_HEADERS = ['疑问编号', '需求追溯', '待确认内容', '影响', '测试点编号', '用例编号',
+                  '可选处理方式', '澄清状态', '答复内容', '处理结论', '答复依据', '阻塞整体确认']
+ANSWER = HEADERS.index('你的答复')
+HEADER_ROW = 2
 SHEET = '需求澄清'
-FORMAT = '1.0'
+FORMAT = '3.0'
 
 
 def canonical(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
 
 
-def response_view(context, qid):
-    """Keep actual replies distinct from their interpreted decision resolutions."""
-    _, _, answered, _ = dialogue_links(context)
-    replies = [e for e in context['dialogue_events'] if qid in answered.get(e['id'], {})]
-    if not replies:
-        return '', ''
-    event = replies[-1]
-    scoped = next((r['text'] for r in event.get('responses', []) if r['question_id'] == qid), event['text'])
-    return scoped, '\n'.join(e['message_ref'] for e in replies)
-
-
-def clarification_rows(context, manifest=None):
-    tr = ArtifactText(output_language(context))
-    questions = [*context['open_questions'], *context.get('closed_questions', [])]
-    inventory = dict(context, open_questions=questions)
-    rows = question_rows(inventory, manifest)
-    cases = {c['id']: c for c in (manifest or {}).get('cases', [])}
-    closed = {q['id']: q for q in context.get('closed_questions', [])}
-    for row, question in zip(rows, questions):
+def question_links(context):
+    links = {}
+    for question in context['questions']:
         qid = question['id']
-        decisions = [d for d in context['decisions'] if d.get('question_id') == qid and d['status'] == 'confirmed']
-        dids = {d['id'] for d in decisions}
-        rules = [r for r in context['rules'] if qid in question_refs(r) or dids & set(r['decision_refs'])]
-        point_ids = set(row[5].splitlines())
-        point_ids.update(p for r in rules if dids & set(r['decision_refs']) for model in r['design_models'] for item in model['items'] for p in item['test_point_refs'])
-        case_ids = set(row[6].splitlines())
-        case_ids.update(c['id'] for c in cases.values() if point_ids & set(c['test_point_refs']))
-        row[4] = '\n'.join(r['id'] for r in rules)
-        row[5] = '\n'.join(sorted(point_ids)) if manifest else ''
-        row[6] = ('\n'.join(cid + ' — ' + cases[cid]['title'] for cid in sorted(case_ids)) or tr('尚未关联用例；请结合上述业务影响确认。')) if manifest else tr('尚未生成用例；先确认上述业务影响。')
-        if not row[7]:
-            row[7] = tr('请负责人提供上述具体规则；当前材料没有足够依据列出选项。')
-        response, evidence = response_view(context, qid)
-        # A confirmed decision may only acknowledge deferral. Active questions
-        # stay pending; actual answered parts remain visible in the resolution.
-        state = '已解决' if qid in closed else '待确认'
-        if qid in closed and closed[qid]['disposition'] == 'excluded':
-            state = '已排除'
-        row.extend([tr(state), response, '\n'.join(d['resolution'] for d in decisions),
-                    '\n'.join(filter(None, [evidence, *(ref for d in decisions for ref in d.get('approval_refs', []))])),
-                    tr('是' if question.get('blocking') and qid not in closed else '否')])
-    return rows
+        cases = [c for c in context['cases'] if qid in question_refs(c) or set(question.get('point_refs', [])) & set(c['test_point_refs'])]
+        points = set(question.get('point_refs', [])) | {p for c in cases for a in c['assertions'] if qid in question_refs(a) for p in a['test_point_refs']}
+        links[qid] = {'point_refs': sorted(points), 'case_refs': [c['id'] for c in cases]}
+    return links
 
 
-def inputs(context_path, *, draft=False, manifest_path=None):
-    context = validate_design_context_file(context_path, final=False)
-    manifest_path = manifest_path or context_path.with_name('test-manifest.json')
-    if manifest_path.exists():
-        if manifest_path.parent.resolve() != context_path.parent.resolve():
-            raise ValidationFailure(['clarification and manifest must use the same context directory'])
-        manifest = validate_manifest_file(manifest_path, final=not draft)
-    else:
-        manifest = None
-        errors = readiness_errors(context, final=False, clarification=True)
-        if errors:
-            raise ValidationFailure(errors)
-    return context, manifest
+def question_row(question, tr):
+    text = question['description']
+    if question.get('options'):
+        text += '\n' + tr('参考选项') + ':\n' + '\n'.join(question['options'])
+    status = {'resolved':'已确认', 'excluded':'本次不涉及'}.get(question['status'])
+    if status is None:
+        status = '待补充' if question['answers'] else '待答复'
+    return [question['id'], text, question['answers'][-1]['text'] if question['answers'] else '',
+            tr(status), question.get('resolution', '')]
 
 
-def render_bytes(context, manifest=None):
+def clarification_rows(context):
     tr = ArtifactText(output_language(context))
-    rows = clarification_rows(context, manifest)
+    # Stable sorting preserves author order within each group and keeps urgent
+    # scope questions visible without exposing internal blocking flags.
+    questions = sorted(context['questions'], key=lambda q:
+                       (q['status'] != 'open', not (q['status'] == 'open' and q.get('blocking'))))
+    return [question_row(q, tr) for q in questions]
+
+
+def render_bytes(context):
+    from testing_scope import scope_rows
+    tr = ArtifactText(output_language(context))
+    rows = clarification_rows(context)
     workbook = Workbook()
     workbook.remove(workbook.active)
     sheet = tr.add_table(workbook, SHEET, HEADERS, rows, {
-        '疑问编号':16, '待确认内容':65, '影响':45, '可选处理方式':48, '答复内容':55,
-        '处理结论':48, '用例编号':48, '澄清状态':18, '阻塞整体确认':16})
-    for row in sheet.iter_rows(min_row=2):
+        '编号':12, '需要你确认的问题':52, '你的答复':36, '状态':16, '确认结果':40}, header_row=HEADER_ROW)
+    sheet.merge_cells('A1:E1')
+    instruction = tr('请填写黄色“你的答复”列；不确定可写“待定”，也可以按编号在聊天中回答。')
+    open_count = sum(q['status'] == 'open' for q in context['questions'])
+    if not open_count:
+        instruction = tr('当前没有待确认问题。') + ' ' + instruction
+    elif open_count < len(rows):
+        instruction += ' ' + tr('已处理的问题保留在下方，可展开查看。')
+    text_cell(sheet['A1'], instruction)
+    sheet['A1'].font = Font(name='Calibri', size=11, color='444444')
+    sheet['A1'].alignment = Alignment(vertical='center', wrap_text=True)
+    sheet.row_dimensions[1].height = 36
+    sheet.freeze_panes = 'B3'
+    sheet.page_setup.paperSize = sheet.PAPERSIZE_A4
+    for row in sheet.iter_rows(min_row=HEADER_ROW + 1):
         row[ANSWER].fill = PatternFill('solid', fgColor='FFF2CC')
-    tr.add_table(workbook, '使用说明', ['项目', '说明'], [
+    if open_count and open_count < len(rows):
+        sheet.sheet_properties.outlinePr.summaryBelow = False
+        start = HEADER_ROW + 1 + open_count
+        sheet.row_dimensions.group(start, HEADER_ROW + len(rows), outline_level=1, hidden=True)
+        sheet.row_dimensions[start - 1].collapsed = True
+    tr.add_table(workbook, '范围说明', ['项目', '说明'], [
         [tr('项目'), context['project']['name']],
-        [tr('阶段'), tr('用例同步' if manifest else '整体业务澄清')],
-        [tr('说明'), tr('先阅读整体业务理解和全部问题，在黄色答复列集中填写，或按编号在聊天中答复。整体确认不等于确认未知规则。')],
-        [tr('可编辑'), tr('仅编辑答复内容，可排序；其余列由 Designer 更新。新问题或问题纠正在答复中说明，不删除历史行。')],
-        [tr('处理结论'), tr('答复回读后结合实际业务依据更新规则与用例；填写单元格不会自动确认业务、关闭问题或放行执行。')],
-        [tr('稳定编号'), tr('同一问题沿用编号。未决项、部分答复和已解决结论持续保留；生成用例后补充关联用例。')],
-        [tr('说明'), tr('当前没有待确认问题。') if not context['open_questions'] else tr('局部未决项允许生成带待确认预期的初稿；整体范围或主流程冲突需先澄清。')],
-    ], {'项目':24, '说明':110})
+    ] + scope_rows(context, output_language(context)), {'项目':24, '说明':110})
     metadata = workbook.create_sheet('_baseline')
     metadata.sheet_state = 'veryHidden'
     payload = canonical({'language':output_language(context), 'rows':rows,
-                         'questions':{q['id']:q for q in [*context['open_questions'], *context.get('closed_questions', [])]}})
+                         'questions':{q['id']:q for q in context['questions']}, 'links':question_links(context)})
     meta = [('format', FORMAT), ('sha256', hashlib.sha256(payload.encode()).hexdigest())]
     meta += [('payload', payload[i:i + 30000]) for i in range(0, len(payload), 30000)]
     for i, values in enumerate(meta, 1):
@@ -127,19 +110,33 @@ def read_workbook(path):
         metadata = list(book['_baseline'].values)
         values = {r[0]:r[1] for r in metadata if r[0] != 'payload'}
         payload = ''.join(r[1] for r in metadata if r[0] == 'payload')
-        if values.get('format') != FORMAT or values.get('sha256') != hashlib.sha256(payload.encode()).hexdigest():
+        version = values.get('format')
+        if version not in {FORMAT, '2.0'} or values.get('sha256') != hashlib.sha256(payload.encode()).hexdigest():
             raise ValidationFailure(['clarification workbook baseline changed or unsupported format'])
         baseline = json.loads(payload)
         tr = ArtifactText(baseline['language'])
-        if set(book.sheetnames) != {tr(SHEET), tr('使用说明'), '_baseline'}:
+        if set(book.sheetnames) != {tr(SHEET), tr('范围说明' if version == FORMAT else '使用说明'), '_baseline'}:
             raise ValidationFailure(['preserve the clarification workbook sheets'])
-        rows = [[r[h] for h in HEADERS] for r in tr.read_table(book, SHEET, HEADERS)]
+        headers = HEADERS if version == FORMAT else LEGACY_HEADERS
+        answer = ANSWER if version == FORMAT else LEGACY_HEADERS.index('答复内容')
+        rows = [[r[h] for h in headers] for r in tr.read_table(book, SHEET, headers,
+                header_row=HEADER_ROW if version == FORMAT else 1)]
         original = {r[0]:r for r in baseline['rows']}
         if len(rows) != len(original) or {r[0] for r in rows} != set(original):
             raise ValidationFailure(['clarification question IDs/rows changed; retain every question'])
         for row in rows:
-            if any(a != b for i, (a,b) in enumerate(zip(row, original[row[0]])) if i != ANSWER):
+            if any(a != b for i, (a,b) in enumerate(zip(row, original[row[0]])) if i != answer):
                 raise ValidationFailure([row[0] + ': only the clarification answer column is editable'])
+        if version == '2.0':
+            # Verify the entire old view before projecting it into the new one.
+            # No old reply is guessed, approved or rewritten during migration.
+            def project(row):
+                result = question_row(baseline['questions'][row[0]], tr)
+                result[ANSWER] = row[answer]
+                return result
+            rows = [project(row) for row in rows]
+            baseline['rows'] = [project(row) for row in baseline['rows']]
+        baseline['_format'] = version
         return baseline, rows
     except (KeyError, ValueError, TypeError, IndexError) as exc:
         raise ValidationFailure(['invalid clarification workbook: ' + str(exc)]) from exc
@@ -147,39 +144,54 @@ def read_workbook(path):
         book.close()
 
 
+def protect_answers(context_path, context):
+    path = clarification_workbook_path(context_path)
+    if not path.exists():
+        return
+    baseline, edited = read_workbook(path)
+    before = {r[0]:r for r in baseline['rows']}
+    current = {r[0]:r for r in clarification_rows(context)}
+    if set(before) - set(current):
+        raise ValidationFailure(['retain resolved questions before updating the clarification workbook'])
+    for row in edited:
+        if row[ANSWER] != before[row[0]][ANSWER]:
+            prior = baseline['questions'][row[0]]
+            question = next(q for q in context['questions'] if q['id'] == row[0])
+            if any(question.get(k) != prior.get(k) for k in ('description', 'options', 'source_refs', 'impact')):
+                raise ValidationFailure([row[0] + ': answer addresses a changed question; retain the original and reconcile its reply first'])
+        if row[ANSWER] != before[row[0]][ANSWER] and row[ANSWER] != current[row[0]][ANSWER]:
+            raise ValidationFailure([row[0] + ': unreviewed clarification answer; import and reconcile before exporting'])
+
+
 @operation
 def render_workbook(context_path, *, draft=False):
-    context, manifest = inputs(context_path, draft=draft)
+    context = validate_manifest_file(context_path, final=False)
     path = clarification_workbook_path(context_path)
-    if path.exists():
-        baseline, edited = read_workbook(path)
-        before = {r[0]:r for r in baseline['rows']}
-        current = {r[0]:r for r in clarification_rows(context, manifest)}
-        if set(before) - set(current):
-            raise ValidationFailure(['retain resolved questions in closed_questions before updating the clarification workbook'])
-        for row in edited:
-            if row[ANSWER] != before[row[0]][ANSWER] and row[ANSWER] != current[row[0]][ANSWER]:
-                raise ValidationFailure([row[0] + ': unreviewed clarification answer; import and reconcile before exporting'])
-    write_bytes_atomic(path, render_bytes(context, manifest))
+    protect_answers(context_path, context)
+    write_bytes_atomic(path, render_bytes(context))
     validate_workbook(context_path, draft=draft)
     return path
 
 
 @operation
 def validate_workbook(context_path, *, draft=False):
-    context, manifest = inputs(context_path, draft=draft)
+    context = validate_manifest_file(context_path, final=False)
     baseline, rows = read_workbook(clarification_workbook_path(context_path))
-    if baseline['language'] != output_language(context) or sorted(rows) != sorted(clarification_rows(context, manifest)):
+    if baseline['_format'] != FORMAT:
+        raise ValidationFailure(['legacy clarification workbook: import replies and regenerate the five-column view'])
+    if (baseline['language'] != output_language(context) or sorted(rows) != sorted(clarification_rows(context))
+            or baseline['questions'] != {q['id']:q for q in context['questions']}
+            or baseline.get('links') != question_links(context)):
         raise ValidationFailure(['clarification workbook has unreviewed answers or stale question/status/case links; reconcile and rerender'])
 
 
 def import_answers(context_path):
     """Return literal cell edits as one evidence packet; do not approve or mutate state."""
-    context = validate_design_context_file(context_path, final=False)
+    context = validate_manifest_file(context_path, final=False)
     path = clarification_workbook_path(context_path)
     baseline, rows = read_workbook(path)
     before = {r[0]:r for r in baseline['rows']}
-    questions = {q['id']:q for q in [*context['open_questions'], *context.get('closed_questions', [])]}
+    questions = {q['id']:q for q in context['questions']}
     responses = []
     for row in rows:
         qid = row[0]
@@ -187,7 +199,7 @@ def import_answers(context_path):
             continue
         current = questions.get(qid, {})
         prior = baseline['questions'][qid]
-        if any(current.get(k) != prior.get(k) for k in ('description', 'options', 'source_refs', 'unit_id', 'impact')):
+        if any(current.get(k) != prior.get(k) for k in ('description', 'options', 'source_refs', 'impact')):
             raise ValidationFailure([qid + ': answer addresses a changed or missing question; reconcile its prior wording first'])
         responses.append({'question_id':qid, 'text':row[ANSWER]})
     return {'workbook':str(path), 'sha256':sha256_file(path), 'responses':responses}

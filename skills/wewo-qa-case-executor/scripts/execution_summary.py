@@ -8,8 +8,9 @@ import json
 from pathlib import Path
 
 from artifact_tools import (ValidationFailure, load_json, sha256_file, write_text_atomic,
-                            validate_execution_profile_file, validate_results_file)
+                            validate_execution_profile_file, validate_results_file, _parse_datetime)
 from execution_readiness import selected_pairs
+from native_execution import invocation_receipts
 
 
 def asset_signature(receipt, binding):
@@ -19,13 +20,48 @@ def asset_signature(receipt, binding):
     return hashlib.sha256(json.dumps(sorted(relevant)).encode()).hexdigest()
 
 
+def direct_invocations(base):
+    """Discover original direct attempts, including unfinished work, in the existing result tree."""
+    found = []
+    for path in sorted(base.glob("execution-results.*.json")):
+        if path.name.endswith(".judged.json"):
+            original = path.with_name(path.name.replace(".judged.json", ".json"))
+            if not original.is_file():
+                raise ValidationFailure(["judged invocation has no original results: " + path.name])
+            continue
+        data = load_json(path)
+        run = data.get("run", {})
+        ident = run.get("invocation_id", "")
+        if path.name != "execution-results." + ident + ".json" or run.get("run_id") != base.name:
+            raise ValidationFailure(["result does not identify its actual invocation: " + path.name])
+        if run.get("execution_mode") == "direct":
+            if run.get("execution_status") == "running":
+                raise ValidationFailure(["unfinished direct invocation; preserve and recover original evidence: " + ident])
+            found.append((path,data))
+        elif not (base / "native" / ident / "receipt.json").is_file():
+            raise ValidationFailure(["invocation has neither direct execution nor a native receipt: " + ident])
+    return sorted(found,key=lambda item:(_parse_datetime(item[1]["run"]["started_at"]),item[0].name))
+
+
+def judgment_inputs(data):
+    original = copy.deepcopy(data)
+    for result in original["results"]:
+        for key in ("status","failure_reason","blocker"):
+            result.pop(key,None)
+        for assertion in result["assertions"]:
+            for key in ("actual","status","reason","judgments"):
+                assertion.pop(key,None)
+    return original
+
+
 def aggregate(manifest_path, profile_path):
     profile, manifest = validate_execution_profile_file(profile_path, manifest_path)
     if profile["schema_version"] != "1.2":
         raise ValidationFailure(["run aggregation requires profile 1.2; retain legacy reports as historical evidence"])
     base = profile_path.parent
-    sources, history = [], {}
-    receipts = sorted((base / "native").glob("*/receipt.json"), key=lambda p:load_json(p)["started_at"])
+    sources, history, unexecuted = [], {}, {}
+    receipts = invocation_receipts(base)
+    direct = direct_invocations(base)
     started = finished = profile["collected_at"]
     for receipt_path in receipts:
         receipt = load_json(receipt_path)
@@ -44,7 +80,7 @@ def aggregate(manifest_path, profile_path):
         receipt_hash = sha256_file(receipt_path)
         if not sources:
             started = receipt["started_at"]
-        finished = max(finished, receipt["finished_at"])
+        finished = max(finished, receipt["finished_at"], key=_parse_datetime)
         source = {"invocation_id":ident, "receipt":receipt_path.relative_to(base).as_posix(), "receipt_sha256":receipt_hash,
                   "original":raw.name, "original_sha256":sha256_file(raw), "results":path.name, "results_sha256":sha256_file(path)}
         sources.append(source)
@@ -59,9 +95,44 @@ def aggregate(manifest_path, profile_path):
                 raise ValidationFailure(["invocation history omits or mislinks an earlier attempt"])
             if not previous and rerun:
                 raise ValidationFailure(["rerun has no preserved initial attempt"])
-            previous.append({"source":path.name, "receipt_sha256":receipt_hash,
+            previous.append({"source":path.name, "receipt_sha256":receipt_hash, "mode":"native",
                              "asset_signature":asset_signature(receipt,binding), "status":result["status"],
                              "rerun":rerun, "result":copy.deepcopy(result)})
+    for raw, original in direct:
+        validate_results_file(raw, manifest_path)
+        judged = raw.with_name(raw.stem + ".judged.json")
+        path = judged if judged.is_file() else raw
+        results, _ = validate_results_file(path, manifest_path)
+        if judgment_inputs(original) != judgment_inputs(results):
+            raise ValidationFailure(["judged direct result changed original actions, observations or lifecycle"])
+        invocation = results["run"]
+        if not sources:
+            started = invocation["started_at"]
+        started = min(started,invocation["started_at"],key=_parse_datetime)
+        finished = max(finished,invocation["finished_at"],key=_parse_datetime)
+        original_hash = sha256_file(raw)
+        sources.append({"invocation_id":invocation["invocation_id"],"mode":"direct",
+                        "original":raw.name,"original_sha256":original_hash,
+                        "results":path.name,"results_sha256":sha256_file(path)})
+        for result in results["results"]:
+            if result["attempts"] == 0:
+                unexecuted[(result["case_id"],result["target_id"])] = copy.deepcopy(result)
+                continue
+            pair = (result["case_id"],result["target_id"])
+            previous = history.setdefault(pair,[])
+            rerun = result["direct_execution"].get("rerun",{})
+            if previous and previous[-1]["mode"] != "direct":
+                raise ValidationFailure(["changing direct/scripted execution for the same case requires a new linked run"])
+            if previous and rerun.get("previous_results_sha256") != previous[-1]["original_sha256"]:
+                raise ValidationFailure(["direct invocation history omits or mislinks an earlier attempt"])
+            if not previous and rerun:
+                raise ValidationFailure(["direct rerun has no preserved initial attempt"])
+            if rerun.get("kind") == "retry" and any(a["rerun"].get("kind") == "retry" for a in previous):
+                raise ValidationFailure(["only one controlled direct retry is allowed; retain the result and investigate"])
+            saved = copy.deepcopy(result)
+            saved["execution_source"] = path.name
+            previous.append({"source":path.name,"original_sha256":original_hash,"mode":"direct",
+                             "asset_signature":"direct","status":result["status"],"rerun":rerun,"result":saved})
     run = {"run_id":base.name,"manifest_path":profile["manifest_path"],"manifest_sha256":sha256_file(manifest_path),
            "execution_profile_path":profile_path.name,"execution_profile_sha256":sha256_file(profile_path),
            "case_workbook_sha256":profile["case_workbook_sha256"],"suite":profile["suite"],"targets":profile["targets"],
@@ -80,7 +151,7 @@ def aggregate(manifest_path, profile_path):
             if result["status"] == "passed" and previous_failures:
                 if any(a["asset_signature"] == latest["asset_signature"] for a in previous_failures):
                     result["status"] = "flaky"
-                    note = "Equivalent code/environment attempts include failure and pass; inspect all preserved evidence."
+                    note = "Equivalent execution/environment attempts include failure and pass; inspect all preserved evidence."
                 elif latest["rerun"].get("kind") != "test-repair":
                     result["status"] = "blocked"
                     note = "Earlier failure followed by changed test assets without a documented test repair."
@@ -95,9 +166,9 @@ def aggregate(manifest_path, profile_path):
             result["attempts"] = len(attempts)
         else:
             readiness = next(r for r in profile["case_readiness"] if (r["case_id"],r["target_id"]) == (case["id"],target))
-            result = {"case_id":case["id"],"target_id":target,"status":"not-run" if auto["feasibility"] == "manual" else "blocked",
+            result = unexecuted.get((case["id"],target)) or {"case_id":case["id"],"target_id":target,"status":"not-run" if auto["feasibility"] == "manual" else "blocked",
                       "attempts":0,"tool":"","assertions":[],"evidence":[],
-                      "blocker":("manual-only: " if auto["feasibility"] == "manual" else "") + (readiness["reason"] or "No native execution; required readiness or test implementation is incomplete.")}
+                      "blocker":("manual-only: " if auto["feasibility"] == "manual" else "") + (readiness["reason"] or "No recorded execution; required readiness or execution evidence is incomplete.")}
         presentation.append(result)
         pair_records.append({"case_id":case["id"],"target_id":target,"status":result["status"],"attempts":len(attempts),
                              "latest_source":attempts[-1]["source"] if attempts else "","note":result.get("history_note",result.get("blocker",""))})
@@ -119,7 +190,7 @@ def load_summary(path, manifest_path):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Summarize every native invocation, including failures and unexecuted scope.")
+    parser = argparse.ArgumentParser(description="Summarize every direct and scripted invocation, including failures and unexecuted scope.")
     parser.add_argument("manifest",type=Path)
     parser.add_argument("profile",type=Path)
     parser.add_argument("--output",type=Path)

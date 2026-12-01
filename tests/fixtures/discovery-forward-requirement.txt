@@ -1,0 +1,42 @@
+Synthetic requirement: internal document packets, revision 1
+Maintenance evaluation only. No real company data or implementation is supplied.
+
+An internal coordinator views packets for the selected department. Department A
+and B have independent packet lists. A packet may be shared with multiple teams;
+the selected department sees the union of its teams' visible packets, once per
+packet ID. Two packets with the same title but different IDs remain distinct.
+The count equals the number of distinct visible packet IDs, including zero.
+Sorting is newest creation timestamp first; equal timestamps use ascending ID.
+
+The coordinator can copy an editable packet from its detail editor or its
+department list. A successful copy receives a new ID. Both entry points preserve
+title, category, empty optional description and ordered attachment rows, including
+each row's file name and label. Detail-editor copy keeps the source department;
+list copy uses the currently selected department. Changes to the new packet never
+change the source. Cancel/close before submission creates nothing and changes no
+source fields or list count. A rejected save creates nothing and leaves both
+source and list unchanged. A copied packet still requires a nonempty title.
+The product has not specified whether repeated submit clicks are deduplicated.
+
+Each coordinator can copy only in departments they manage. A viewer can read but
+cannot copy. Direct record lookup must enforce the same copy permissions; denial
+preserves the source and creates nothing. Copy is allowed only for editable
+packets, and denied for archived packets without source or count changes.
+
+Lists load asynchronously. Loading, successful empty, and failed load are visibly
+distinct. Retry after a failed load returns the complete list without duplicate
+IDs. If A's response arrives after switching to B, B's data and count stay visible.
+Opening two editors at once is supported; each submit keeps its own source and
+destination department. No pagination, maximum count, title length limit or
+specific loading/error text has been specified.
+
+For business context only, another team calculates packet service charges, sends
+accounting records to Sage, and exposes order placement to storefront customers.
+Those workflows are human-owned. An internal packet can be tested independently
+using a fixture supplied by a human; AI must not perform those workflows as setup.
+
+Target is the internal business UI, with synthetic role/department/packet fixtures
+and delayed-response controls provided in the test environment. Runtime address,
+build, accounts and actual record IDs will be collected at execution. Overall
+scope and the rules above are confirmed for this synthetic evaluation. The repeat
+submit rule is intentionally unresolved. Produce a draft; do not invent a reply.

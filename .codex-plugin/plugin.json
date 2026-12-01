@@ -1,7 +1,7 @@
 {
   "name": "wewo-qa-skills",
-  "version": "0.3.4",
-  "description": "Clarify requirements, design XMind test points and Excel cases, then run durable acceptance automation against a deployed test environment and report evidence.",
+  "version": "0.5.0",
+  "description": "Clarify requirements and design tester-facing cases, or execute human Excel and Designer cases with suitable direct tools or reusable scripts and report evidence.",
   "author": {
     "name": "Wewo",
     "url": "https://github.com/successfulspring"
@@ -10,7 +10,7 @@
   "interface": {
     "displayName": "Wewo QA Skills",
     "shortDescription": "Requirement clarification, test design, execution and evidence",
-    "longDescription": "Clarify requirements, design XMind test points and Excel cases, then run durable acceptance automation against a deployed test environment and report evidence.",
+    "longDescription": "Clarify requirements and design tester-facing cases, or execute human Excel and Designer cases with suitable direct tools or reusable scripts and report evidence.",
     "developerName": "Wewo",
     "category": "Productivity",
     "capabilities": [
@@ -20,7 +20,7 @@
     "websiteURL": "https://github.com/successfulspring/wewo-qa-skills",
     "defaultPrompt": [
       "Clarify and confirm my requirements, then generate XMind test points and smoke, regression and full Excel cases.",
-      "Use my reviewed cases and test environment to discover execution needs, write and run reusable acceptance tests in an independent workspace, and deliver an evidence-backed report."
+      "Execute my human Excel or reviewed Designer cases against the test environment using suitable browser or Computer Use tools, preserve every expected outcome, and deliver an evidence-backed report."
     ]
   }
 }

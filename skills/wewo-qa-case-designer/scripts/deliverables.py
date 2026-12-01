@@ -22,13 +22,13 @@ def validate_delivery(root, *, draft=False):
             errors.append("not a tester deliverable; move task-owned scratch/state to private workspace: " + child.name)
     if errors:
         raise ValidationFailure(errors)
-    validate_test_points_file(root / ".qa-state" / "test-points.json", final=not draft)
-    validate_case_workbooks(root / ".qa-state" / "test-manifest.json", draft=draft)
-    validate_workbook(root / '.qa-state' / 'design-context.json', draft=draft)
+    validate_test_points_file(root / ".qa-state" / "design.json", final=not draft)
+    validate_case_workbooks(root / ".qa-state" / "design.json", draft=draft)
+    validate_workbook(root / '.qa-state' / 'design.json', draft=draft)
     # Confirm XMind is the actual rendered tree, not just a file with the right name.
     from artifact_tools import load_json
     import zipfile
-    points = load_json(root / ".qa-state" / "test-points.json")
+    points = load_json(root / ".qa-state" / "design.json")
     from render_test_points_xmind import render_xmind_bytes
     # ZIP containers differ in timestamps. Compare semantic content entries.
     import io

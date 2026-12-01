@@ -19,54 +19,42 @@ GITLAB_SOURCE_URL = "http://192.168.1.205/skills/wewo-qa-skills.git"
 APPROVED_SOURCE_URLS = frozenset((GITHUB_SOURCE_URL, GITLAB_SOURCE_URL))
 EXPECTED_SKILLS = {"wewo-qa-case-designer", "wewo-qa-case-executor"}
 EXPECTED_SKILL_RESOURCES = {
-    "wewo-qa-case-designer": {
-        Path("references/schemas/test-manifest.schema.json"),
-        Path("references/schemas/test-points.schema.json"),
-        Path("references/schemas/design-context.schema.json"),
-        Path("scripts/case_workbook.py"),
-        Path("scripts/artifact_language.py"),
-        Path("scripts/deliverables.py"),
-        Path("scripts/design_context.py"),
-        Path("scripts/design_methods.py"),
-        Path("scripts/requirement_coverage.py"),
-        Path("scripts/requirement_readiness.py"),
-        Path("scripts/requirement_confirmation.py"),
-        Path("scripts/source_updates.py"),
-        Path("references/source-updates.md"),
-        Path("references/handoff-guide.md"),
-        Path("references/clarification-workbook.md"),
-        Path("scripts/draft_design.py"),
-        Path("scripts/question_delivery.py"),
-        Path("scripts/question_workbook.py"),
-        Path("scripts/design_review.py"),
-        Path("references/test-design.md"),
-        Path("scripts/extract_source.py"),
-        Path("scripts/render_test_points_xmind.py"),
-        Path("scripts/design_validation.py"),
-        Path("scripts/design_authoring.py"),
-        Path("scripts/design_pipeline.py"),
-        Path("references/efficient-authoring.md"),
-        Path("references/schemas/authoring-request.schema.json"),
+    'wewo-qa-case-designer': {
+        Path('references/artifact-contract.md'),
+        Path('references/schemas/design.schema.json'),
+        Path('references/source-intake.md'),
+        Path('references/test-design.md'),
+        Path('scripts/artifact_language.py'),
+        Path('scripts/case_workbook.py'),
+        Path('scripts/deliverables.py'),
+        Path('scripts/design_pipeline.py'),
+        Path('scripts/design_state.py'),
+        Path('scripts/draft_design.py'),
+        Path('scripts/extract_source.py'),
+        Path('scripts/question_workbook.py'),
+        Path('scripts/render_test_points_xmind.py'),
     },
-    "wewo-qa-case-executor": {
-        Path("references/schemas/execution-profile.schema.json"),
-        Path("references/schemas/execution-results.schema.json"),
-        Path("scripts/prepare_execution_profile.py"),
-        Path("scripts/render_execution_report.py"),
-        Path("scripts/execution_validation.py"),
-        Path("scripts/observation_checks.py"),
-        Path("scripts/native_execution.py"),
-        Path("scripts/execution_readiness.py"),
-        Path("scripts/native_lifecycle.py"),
-        Path("scripts/execution_summary.py"),
-        Path("scripts/report_language.py"),
-        Path("references/native-automation.md"),
-        Path("references/schemas/native-plan.schema.json"),
-        Path("scripts/judge_execution_results.py"),
-        Path("references/schemas/ui-observation.schema.json"),
-        Path("references/observation-evidence.md"),
+    'wewo-qa-case-executor': {
+        Path('references/execution-policy.md'),
+        Path('references/native-automation.md'),
+        Path('references/result-contract.md'),
+        Path('references/schemas/execution-profile.schema.json'),
+        Path('references/schemas/execution-results.schema.json'),
+        Path('references/schemas/native-plan.schema.json'),
+        Path('references/schemas/ui-observation.schema.json'),
+        Path('scripts/execution_readiness.py'),
+        Path('scripts/execution_summary.py'),
+        Path('scripts/execution_validation.py'),
+        Path('scripts/judge_execution_results.py'),
+        Path('scripts/native_execution.py'),
+        Path('scripts/native_lifecycle.py'),
+        Path('scripts/observation_checks.py'),
+        Path('scripts/prepare_execution_profile.py'),
+        Path('scripts/render_execution_report.py'),
+        Path('scripts/report_language.py'),
     },
 }
+
 MANIFESTS = (
     Path(".codex-plugin/plugin.json"),
     Path(".claude-plugin/plugin.json"),
@@ -174,6 +162,8 @@ def validate_skills(errors: list[str]) -> None:
     skills_root = ROOT / "skills"
     if not (skills_root / "runtime-tool.md").is_file():
         errors.append("missing shared skills/runtime-tool.md")
+    if not (skills_root / "testing-scope.md").is_file():
+        errors.append("missing shared skills/testing-scope.md")
     actual = {path.name for path in skills_root.iterdir() if path.is_dir()}
     if actual != EXPECTED_SKILLS:
         errors.append(f"skills/: expected {sorted(EXPECTED_SKILLS)}, got {sorted(actual)}")

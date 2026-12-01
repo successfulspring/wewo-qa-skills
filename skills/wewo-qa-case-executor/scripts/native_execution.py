@@ -71,6 +71,36 @@ def receipt_file(base, receipt, field):
     return path
 
 
+def invocation_receipts(run_dir):
+    """Enumerate every invocation, including interrupted or pre-receipt starts."""
+    receipts = []
+    for invocation in sorted((run_dir / "native").glob("*")):
+        if not invocation.is_dir():
+            continue
+        path = invocation / "receipt.json"
+        if not path.is_file():
+            raise ValidationFailure(["unfinished native invocation has no receipt; preserve and recover its original evidence: " + invocation.name])
+        receipt = load_json(path)
+        if receipt.get("status") == "running" or not receipt.get("finished_at"):
+            raise ValidationFailure(["unfinished native invocation; verify the runner has stopped and recover its original evidence: " + invocation.name])
+        receipts.append(path)
+    return sorted(receipts, key=lambda p: load_json(p)["started_at"])
+
+
+def native_run_errors(receipt, outcomes):
+    """Run-level blockers must survive collection, judging and validation."""
+    errors = []
+    if receipt.get("interruption"):
+        errors.append("native invocation interrupted: " + receipt["interruption"])
+    mapped = {b["test_id"] for b in receipt["bindings"]}
+    unexpected = sorted(set(outcomes) - mapped)
+    if unexpected:
+        errors.append("unmapped native test(s) outside the execution plan: " + ", ".join(unexpected))
+    if receipt["exit_code"] != 0 and not any("failed" in outcomes.get(ident, []) for ident in mapped):
+        errors.append("runner exited unsuccessfully without an attributable mapped native test failure")
+    return errors
+
+
 def validate_native_observation(record, base, run, result, assertion_id):
     link = record["native"]
     path = _safe_evidence_path(base, link["receipt_path"])
@@ -90,8 +120,9 @@ def validate_native_observation(record, base, run, result, assertion_id):
         raise ValueError("native test is absent or retry history is ambiguous; use separate invocations")
     if result["status"] == "passed" and (statuses != ["passed"] or receipt.get("timeout")):
         raise ValueError("native runner did not pass this case")
-    if receipt["exit_code"] != 0 and not any("failed" in v for v in outcomes.values()):
-        raise ValueError("runner exited unsuccessfully without an attributable native test failure")
+    errors = native_run_errors(receipt, outcomes)
+    if result["status"] == "passed" and errors:
+        raise ValueError("; ".join(errors))
     for asset in receipt["assets"]:
         evidence = _safe_evidence_path(base, asset["evidence_path"])
         if evidence is None or not evidence.is_file() or sha256_file(evidence) != asset["sha256"]:
@@ -135,7 +166,14 @@ def execute(plan, manifest_path, profile_path, environment=None, *, timeout=600)
     seen = set()
     assets = {}
     previous = {}
-    for saved in sorted((run_dir / "native").glob("*/receipt.json")):
+    from execution_summary import direct_invocations, aggregate
+    direct = direct_invocations(run_dir)
+    if direct:
+        aggregate(manifest_path, profile_path)
+        direct_pairs = {(r["case_id"],r["target_id"]) for _,data in direct for r in data["results"] if r["attempts"]}
+        if direct_pairs & {(b["case_id"],b["target_id"]) for b in plan["bindings"]}:
+            raise ValidationFailure(["changing direct/scripted execution for the same case requires a new linked run"])
+    for saved in invocation_receipts(run_dir):
         receipt = load_json(saved)
         if receipt["profile_sha256"] != sha256_file(profile_path):
             raise ValidationFailure(["profile changed after execution; preserve it and start a new run"])
@@ -154,7 +192,7 @@ def execute(plan, manifest_path, profile_path, environment=None, *, timeout=600)
             raise ValidationFailure(["native plan contains unexpected or duplicate case-target binding"])
         seen.add(pair)
         case = cases[pair[0]]
-        ready = require_ready(profile, manifest, *pair)
+        ready = require_ready(profile, *pair)
         if binding["route"] != ready["route"]:
             raise ValidationFailure(["execution route differs from the reviewed evidence surface"])
         if pair in previous:
@@ -174,7 +212,7 @@ def execute(plan, manifest_path, profile_path, environment=None, *, timeout=600)
         required = {a["id"] for a in case["assertions"] if pair[1] in a["target_ids"]}
         if set(binding["assertion_ids"]) != required:
             raise ValidationFailure(["native test mapping must cover exactly the planned assertions"])
-        if not runtime_requirement_ids_for_pair(manifest, case, pair[1]) <= resolved:
+        if not runtime_requirement_ids_for_pair(case, pair[1]) <= resolved:
             raise ValidationFailure(["native plan contains an unresolved execution prerequisite"])
         asset = (repo / binding["asset"]).resolve()
         if not asset.is_relative_to(repo) or not asset.is_file() or sha256_file(asset) != binding["asset_sha256"]:
@@ -202,12 +240,17 @@ def execute(plan, manifest_path, profile_path, environment=None, *, timeout=600)
         argv.append(argument)
     receipt = {"format":"wewo-qa-native-run/2", "run_id":run_id, "runner":plan["runner"], "argv":argv,
         "workspace":str(repo), "environments":copy.deepcopy(profile["environments"]), "manifest_sha256":sha256_file(manifest_path), "profile_sha256":sha256_file(profile_path),
-        "bindings":copy.deepcopy(plan["bindings"]), "report_format":plan["report_format"], "started_at":now(), "assets":[]}
+        "bindings":copy.deepcopy(plan["bindings"]), "report_format":plan["report_format"], "started_at":now(), "status":"running", "assets":[]}
     for i,asset in enumerate(assets.values()):
         frozen = invocation / "assets" / asset.relative_to(repo)
         frozen.parent.mkdir(parents=True, exist_ok=True)
         frozen.write_bytes(asset.read_bytes())
         receipt["assets"].append({"path":asset.relative_to(repo).as_posix(), "sha256":sha256_file(frozen), "evidence_path":frozen.relative_to(run_dir).as_posix()})
+    # Persist before any business execution. A hard kill leaves a visible,
+    # unfinished invocation rather than silently losing this attempt.
+    receipt_path = invocation / "receipt.json"
+    write_json(receipt_path, receipt)
+    interruption = None
     with (invocation / "stdout.log").open("wb") as stdout, (invocation / "stderr.log").open("wb") as stderr:
         try:
             process = subprocess.run(argv, cwd=repo, env=env, stdout=stdout, stderr=stderr, timeout=timeout, check=False)
@@ -216,21 +259,26 @@ def execute(plan, manifest_path, profile_path, environment=None, *, timeout=600)
             receipt.update(exit_code=-1, timeout=True)
         except OSError as exc:
             receipt.update(exit_code=-1, timeout=False, startup_error=str(exc))
+        except (KeyboardInterrupt, SystemExit) as exc:
+            interruption = exc
+            receipt.update(exit_code=-1, timeout=False, interruption=type(exc).__name__)
+    receipt["status"] = "interrupted" if interruption is not None else "finished"
     receipt["finished_at"] = now()
     receipt["asset_changes"] = [a["path"] for a in receipt["assets"] if not (repo / a["path"]).is_file() or sha256_file(repo / a["path"]) != a["sha256"]]
     for field,path in [("report", report), ("observations", observations), ("stdout",invocation/"stdout.log"), ("stderr",invocation/"stderr.log"), ("human_report",invocation/"html-report/index.html")]:
         if path.is_file():
             receipt[field] = {"path":path.relative_to(run_dir).as_posix(), "sha256":sha256_file(path)}
-    receipt_path = invocation / "receipt.json"
     write_json(receipt_path, receipt)
-    results = collect(receipt_path, manifest, manifest_path, profile, profile_path, environment=None)
+    results = collect(receipt_path, manifest, manifest_path, profile, profile_path)
     output = run_dir / f"execution-results.{invocation.name}.json"
     write_json(output, results)
     validate_results_file(output, manifest_path)
+    if interruption is not None:
+        raise interruption
     return output
 
 
-def collect(receipt_path, manifest, manifest_path, profile, profile_path, environment=None):
+def collect(receipt_path, manifest, manifest_path, profile, profile_path):
     run_dir = profile_path.parent
     receipt = load_json(receipt_path)
     run = {"run_id":receipt["run_id"], "manifest_path":profile["manifest_path"], "manifest_sha256":sha256_file(manifest_path),
@@ -242,6 +290,7 @@ def collect(receipt_path, manifest, manifest_path, profile, profile_path, enviro
         outcomes = native_tests(receipt_file(run_dir, receipt, "report"), receipt["report_format"])
     except (KeyError, OSError, ValueError, ET.ParseError):
         outcomes = {}
+    run_errors = native_run_errors(receipt, outcomes)
     try:
         events = [json.loads(line) for line in receipt_file(run_dir, receipt, "observations").read_text(encoding="utf-8").splitlines()]
     except (KeyError, OSError, ValueError):
@@ -265,6 +314,7 @@ def collect(receipt_path, manifest, manifest_path, profile, profile_path, enviro
             if binding:
                 from native_lifecycle import lifecycle_for
                 result["lifecycle"], lifecycle_errors, prepared = lifecycle_for(receipt, events, binding)
+                lifecycle_errors.extend(run_errors)
                 result["native_test"] = {"receipt_path":receipt_path.relative_to(run_dir).as_posix(), "receipt_sha256":sha256_file(receipt_path),
                     "asset":binding["asset"], "test_id":binding["test_id"], "route":binding["route"]}
                 for planned in case["assertions"]:

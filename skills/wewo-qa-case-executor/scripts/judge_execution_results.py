@@ -45,11 +45,16 @@ def judge(results, manifest, base_dir):
             assessment = next(a for a in case["automation"] if a["target_id"] == result["target_id"])
             if not set(assessment["required_evidence"]) <= {e["type"] for e in result["evidence"]}:
                 blockers.append("Missing required case-level evidence.")
+            if result.get("direct_execution"):
+                from observation_checks import direct_execution_issues
+                blockers.extend(direct_execution_issues(result, case, candidate["run"], base_dir))
             if result.get("native_test"):
-                from native_execution import receipt_file, native_tests
+                from native_execution import receipt_file, native_tests, native_run_errors
                 from native_lifecycle import lifecycle_for
                 receipt = load_json(base_dir / result["native_test"]["receipt_path"])
-                statuses = native_tests(receipt_file(base_dir, receipt, "report"), receipt["report_format"]).get(result["native_test"]["test_id"], [])
+                outcomes = native_tests(receipt_file(base_dir, receipt, "report"), receipt["report_format"])
+                statuses = outcomes.get(result["native_test"]["test_id"], [])
+                blockers.extend(native_run_errors(receipt, outcomes))
                 if statuses != ["passed"] or receipt.get("timeout"):
                     blockers.append("Native runner did not pass this case.")
                 if receipt.get("format") == "wewo-qa-native-run/2":

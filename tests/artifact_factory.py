@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import os
-import hashlib
 from pathlib import Path
 
 from artifact_tools import load_json, sha256_file
@@ -20,90 +19,47 @@ def write_json(path, value):
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
-def compact_fixture_cases(points, manifest):
-    """Express the same synthetic fixture through the compact authoring input."""
-    import copy
-    from artifact_tools import walk_test_points
-    leaves = {n['id']: n for n in walk_test_points(points['tree']) if not n['children']}
-    cases = copy.deepcopy(manifest['cases'])
-    for case in cases:
-        bindings = {}
-        for assertion in case['assertions']:
-            point = leaves[assertion['test_point_refs'][0]]
-            assertion['point'] = point['outcome_ref']
-            bindings[assertion['id']] = point['outcome_ref']
-            assertion.pop('test_point_refs')
-        for step in case['steps']:
-            step['points'] = [bindings[a] for a in step.pop('assertion_refs')]
-    return cases
-
-
-def seal_synthetic_context(context):
-    """Test-fixture metadata only; never use to manufacture real review/approval."""
-    from design_context import requirement_digest
-    from requirement_coverage import plan_digest, source_texts
-    seal_synthetic_readiness(context)
-    context["requirement_confirmation"]["snapshot_sha256"] = requirement_digest(context)
-    context["coverage_plan"] = {"status": "frozen", "frozen_at": "2026-09-04T09:55:00+08:00", "sha256": plan_digest(context)}
-    context["review"].update(plan_sha256=plan_digest(context), source_checks=[{
-        "origin_ref": origin, "content_sha256": hashlib.sha256(text.encode()).hexdigest(),
-        "requirement_refs": [i["id"] for i in context["requirement_items"] if i["origin_ref"] == origin],
-        "note": "Synthetic maintenance fixture: source clauses and independent outcomes explicitly enumerated by the test author. Not a real product review.",
-    } for origin, text in source_texts(context).items()])
-
-
-def seal_synthetic_readiness(context):
-    """Refresh hashes on explicitly simulated exchanges, not real approvals."""
-    from design_context import requirement_digest
-    snapshot = requirement_digest(context)
-    context["requirement_review"]["snapshot_sha256"] = snapshot
-    context["requirement_confirmation"]["snapshot_sha256"] = snapshot
-    summary_id = context["requirement_confirmation"].get("summary_event_ref")
-    for event in context["dialogue_events"]:
-        if event["id"] == summary_id:
-            event["snapshot_sha256"] = snapshot
-
-
-def seal_synthetic_points(points):
-    from artifact_tools import walk_test_points
-    from design_review import point_review_digest
-    points["design_review"] = {
-        "snapshot_sha256": point_review_digest(points),
-        "checked_leaf_refs": [n["id"] for n in walk_test_points(points["tree"]) if not n["children"]],
-        "atomicity_note": "Synthetic fixture: separate home visibility, nickname, rejection and retained-state observations; not a real product review.",
-        "visible_path_note": "Synthetic fixture: visible paths identify selected login conditions and independent results; no claim of complete login coverage.",
-    }
-
-
 def seal_synthetic_cases(manifest):
-    from design_review import case_review_digest
-    manifest["review"]["case_checks"] = [{
-        "case_id": c["id"], "snapshot_sha256": case_review_digest(manifest, c),
-        "walkthrough": "Synthetic fixture author checks the declared preparation and steps for " + c["id"] + "; no product execution or user approval.",
-        "oracle_basis": "Synthetic benchmark observations: " + ", ".join(c["test_point_refs"]),
-        "suite_reason": "Synthetic suite intersection for validator tests; not a real risk assessment: " + ", ".join(c["suite_membership"]),
-    } for c in manifest["cases"]]
+    manifest['review'].setdefault('notes', 'Synthetic fixture review; not a product review.')
 
 
 def artifact_set(directory: Path, *, language=None):
-    context = load_json(FIXTURES / "design-context.json")
-    points = load_json(FIXTURES / "test-points.json")
-    manifest = load_json(FIXTURES / "valid-test-manifest.json")
-    if language is not None:
-        for artifact in (context, points, manifest):
-            artifact["project"]["output_language"] = language
-        seal_synthetic_context(context)
-    write_json(directory / "design-context.json", context)
-    points["design_context_baseline"]["sha256"] = sha256_file(directory / "design-context.json")
-    seal_synthetic_points(points)
-    write_json(directory / "test-points.json", points)
-    manifest["test_points_baseline"]["sha256"] = sha256_file(directory / "test-points.json")
-    seal_synthetic_cases(manifest)
-    path = directory / "test-manifest.json"
-    write_json(path, manifest)
+    design = load_json(FIXTURES / 'design.json')
+    if language:
+        design['project']['output_language'] = language
+    path = directory / 'design.json'
+    write_json(path, design)
     for suite in SUITES:
-        (directory / f"test-cases.{suite}.xlsx").write_bytes(render_case_workbook(manifest, sha256_file(path), module_paths(points), context, suite))
-    return context, points, manifest, path
+        (directory / f'test-cases.{suite}.xlsx').write_bytes(render_case_workbook(design, sha256_file(path), module_paths(design), suite))
+    return design, design, design, path
+
+
+def draft_set(directory, *, language=None):
+    design = load_json(FIXTURES / 'design.json')
+    if language:
+        design['project']['output_language'] = language
+    design['stage'] = 'draft'
+    design['review'] = {'status': 'pending'}
+    design['questions'].insert(0, {'id':'Q2.1', 'description':'Which member name is displayed?',
+        'impact':'Nickname assertion only', 'source_refs':['SRC-001'], 'status':'open', 'answers':[]})
+    leaf = design['tree']['children'][0]['children'][1]
+    leaf.update(status='pending', question_refs=['Q2.1'])
+    leaf['verification'].pop('expected')
+    assertion = design['cases'][0]['assertions'][1]
+    assertion.update(status='pending', question_refs=['Q2.1'])
+    assertion.pop('expected'); assertion.pop('check')
+    design['cases'][0]['steps'][-1]['expected'] = 'Known home result; displayed member name pending Q2.1.'
+    path = directory / 'design.json'
+    write_json(path, design)
+    return design, design, design, path
+
+
+def initial_context(directory):
+    design, _, _, path = draft_set(directory)
+    design.update(stage='clarification', cases=[], runtime_requirements=[])
+    design.pop('tree'); design.pop('confirmation')
+    write_json(path, design)
+    return design, path
 
 
 def seal_synthetic_profile(profile, environment=None):
@@ -186,3 +142,51 @@ def mutate_observation(result, assertion, run_dir, value):
     record["raw"]["value"] = value
     write_json(path, record)
     evidence["sha256"] = sha256_file(path)
+
+
+def external_case_set(directory, manifest=None):
+    """Synthetic human workbook plus independently reviewable execution mapping."""
+    import copy
+    from openpyxl import Workbook
+    from openpyxl.comments import Comment
+    from extract_source import Extractor
+    from prepare_execution_profile import INPUT_VERSION
+    original = copy.deepcopy(manifest or load_json(FIXTURES / 'design.json'))
+    names = ('generated_at', 'project', 'sources', 'decisions', 'runtime_requirements', 'cases', 'review')
+    data = {k: original[k] for k in names}
+    data.update(schema_version=INPUT_VERSION, decisions=[])
+    directory.mkdir(parents=True, exist_ok=True)
+    source = directory / '人工功能用例.xlsx'
+    book = Workbook(); sheet = book.active; sheet.title = '功能用例'
+    sheet.append(['原始编号', '用例名称', '前置条件', '测试数据', '操作步骤', '预期结果', '用例集合'])
+    items = [{'id':'header','title':'Column labels','source_refs':['SRC-001#sheet:功能用例/cell:' + col + '1' for col in 'ABCDEFG'],
+              'disposition':'context','reason':'Workbook headers, not a test.'}]
+    for number, case in enumerate(data['cases'], 2):
+        case['test_point_refs'] = []
+        for assertion in case['assertions']: assertion['test_point_refs'] = []
+        refs = ['SRC-001#sheet:功能用例/cell:' + col + str(number) for col in 'ABCDEFG']
+        case['source_refs'] = refs
+        original_id = '人工-' + str(number - 1)
+        sheet.append([original_id, case['title'], '\n'.join(case['preconditions']), '\n'.join(case['test_data']),
+                      '\n'.join(s['action'] for s in case['steps']), '\n'.join(a['expected'] for a in case['assertions']),
+                      ','.join(case['suite_membership'])])
+        items.append({'id':original_id, 'original_id':original_id, 'title':case['title'], 'source_refs':list(refs),
+                      'disposition':'ready', 'reason':'Synthetic source/step/oracle fidelity review.', 'case_id':case['id'],
+                      'suite_membership':list(case['suite_membership']), 'target_ids':list(case['applicable_targets'])})
+    sheet['A1'].comment = Comment('Synthetic workbook; contains no real business data.', 'Test')
+    hidden = book.create_sheet('说明'); hidden.sheet_state = 'hidden'; hidden.append(['Synthetic baseline notes'])
+    hidden.merge_cells('A1:B1')
+    book.save(source); book.close()
+    extraction = Extractor(source,'SRC-001',directory / 'cache.json',excel_cells=True).run()
+    known = {r for i in items for r in i['source_refs']}
+    for index, segment in enumerate(extraction['segments']):
+        ref = 'SRC-001#' + segment['anchor']
+        if ref not in known:
+            items.append({'id':'context-' + str(index),'title':segment['anchor'],'source_refs':[ref],
+                          'disposition':'context','reason':'Synthetic note/layout inspected; no additional case.'})
+    data['sources'] = [{'id':'SRC-001','title':'人工功能用例','type':'spreadsheet','locator':str(source),
+                        'sha256':sha256_file(source),'authority':'authoritative','scope':'included','read_status':'read',
+                        'excerpts':[{'anchor':s['anchor'],'content':s['content']} for s in extraction['segments']]}]
+    data['intake'] = {'coverage':'provided-cases-only','workbooks':[{'source_id':'SRC-001','path':source.name,'sha256':sha256_file(source)}], 'items':items}
+    path = directory / 'execution-cases.json'; write_json(path,data)
+    return data,path,source

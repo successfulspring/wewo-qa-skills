@@ -80,21 +80,22 @@ def text_cell(cell: Any, value: Any) -> None:
 def add_table(
     workbook: Workbook, name: str, headers: list[str], rows: Iterable[list[Any]],
     widths: dict[str, int] | None = None, choices: dict[str, list[str]] | None = None,
+    *, header_row: int = 1,
 ) -> Any:
     rows = list(rows)
     widths = layout_widths(headers, rows, widths)
     sheet = workbook.create_sheet(name)
-    sheet.freeze_panes = "A2"
+    sheet.freeze_panes = f"A{header_row + 1}"
     sheet.sheet_view.showGridLines = False
     for index, header in enumerate(headers, 1):
-        cell = sheet.cell(1, index)
+        cell = sheet.cell(header_row, index)
         text_cell(cell, header)
         cell.font = HEADER_FONT
         cell.fill = HEADER_FILL
         cell.alignment = HEADER_ALIGNMENT
         sheet.column_dimensions[get_column_letter(index)].width = (widths or {}).get(header, 24)
-    sheet.row_dimensions[1].height = 32
-    for row_index, values in enumerate(rows, 2):
+    sheet.row_dimensions[header_row].height = 32
+    for row_index, values in enumerate(rows, header_row + 1):
         max_lines = 1
         for index, value in enumerate(values, 1):
             cell = sheet.cell(row_index, index)
@@ -112,8 +113,8 @@ def add_table(
                 workbook._qa_layout_warnings.append({'sheet': name, 'cell': cell.coordinate,
                     'estimated_lines': lines, 'reason': 'row-height-limit; complete text retained in cell'})
         sheet.row_dimensions[row_index].height = min(409, max(30, max_lines * 16 + 10))
-    sheet.auto_filter.ref = sheet.dimensions
-    sheet.print_title_rows = "1:1"
+    sheet.auto_filter.ref = f"A{header_row}:{get_column_letter(len(headers))}{header_row + len(rows)}"
+    sheet.print_title_rows = f"1:{header_row}"
     sheet.sheet_properties.pageSetUpPr.fitToPage = True
     sheet.page_setup.orientation = "landscape"
     sheet.page_setup.paperSize = sheet.PAPERSIZE_A3
@@ -127,7 +128,7 @@ def add_table(
         validation.showErrorMessage = True
         validation.errorStyle = "stop"
         sheet.add_data_validation(validation)
-        validation.add(f"{column}2:{column}1048576")
+        validation.add(f"{column}{header_row + 1}:{column}1048576")
     return sheet
 
 
@@ -144,13 +145,13 @@ def load_case_excel(path: Path) -> Any:
         raise ValidationFailure([f"cannot read Excel workbook {path.name}: {type(exc).__name__}: {exc}"]) from exc
 
 
-def read_table(workbook: Any, name: str, headers: list[str]) -> list[dict[str, str]]:
+def read_table(workbook: Any, name: str, headers: list[str], *, header_row: int = 1) -> list[dict[str, str]]:
     if name not in workbook.sheetnames:
         raise ValidationFailure([f"missing worksheet {name}"])
     sheet = workbook[name]
     # Some document exports declare A1 even when the stored sheet has many rows.
     sheet.reset_dimensions()
-    rows = iter(sheet.iter_rows())
+    rows = iter(sheet.iter_rows(min_row=header_row))
     first = next(rows, ())
     actual = [str(c.value or "") for c in first]
     if actual != headers:

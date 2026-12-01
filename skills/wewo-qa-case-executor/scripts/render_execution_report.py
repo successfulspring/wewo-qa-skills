@@ -18,15 +18,18 @@ STATUS_LABELS = {"passed": "通过", "failed": "失败", "blocked": "阻塞", "f
 
 
 def automatic_gate(results, manifest):
+    from prepare_execution_profile import blocked_input_items
     cases = {case["id"]: case for case in manifest["cases"]}
     relevant = [r for r in results["results"] if next(a for a in cases[r["case_id"]]["automation"] if a["target_id"] == r["target_id"])["feasibility"] != "manual"]
-    if not relevant:
-        return "NO_AUTOMATABLE_CASES"
     if any(r["status"] == "failed" for r in relevant):
         return "FAILED"
+    if manifest.get("intake") and blocked_input_items(manifest, results["run"]["suite"], results["run"]["targets"]):
+        return "INCOMPLETE"
+    if not relevant:
+        return "NO_AUTOMATABLE_CASES"
     if any(r["status"] != "passed" for r in relevant):
         return "INCOMPLETE"
-    if any(not r.get("native_test") for r in relevant):
+    if any(not (r.get("native_test") or r.get("direct_execution")) for r in relevant):
         return "NO_CODE_EXECUTION"
     return "PASSED"
 
@@ -38,6 +41,8 @@ def render_report(results, manifest, *, results_dir=None, report_dir=None) -> by
     workbook = Workbook()
     workbook.remove(workbook.active)
     counts = Counter(r["status"] for r in results["results"])
+    from prepare_execution_profile import blocked_input_items, is_external
+    input_blockers = blocked_input_items(manifest, run["suite"], run["targets"])
     assertion_rows, result_rows, evidence_rows = [], [], []
     planned_auto = evaluated_auto = passed_auto = 0
     def report_link(path):
@@ -69,6 +74,14 @@ def render_report(results, manifest, *, results_dir=None, report_dir=None) -> by
         for evidence in result["evidence"]:
             evidence_rows.append([case["id"], target, evidence["id"], evidence["type"], evidence["description"], report_link(evidence["path"]), evidence["sha256"]])
     summary = [["项目", manifest["project"]["name"]], ["执行门禁", automatic_gate(results, manifest)], ["运行编号", run["run_id"]], ["用例集", run["suite"]], ["目标", "\n".join(run["targets"])], ["环境", run["environment"]["name"]], ["构建", run["environment"]["build"]], ["开始", run["started_at"]], ["结束", run["finished_at"]], ["用例基线 SHA256", run["manifest_sha256"]], ["用例 Excel SHA256", run["case_workbook_sha256"]], ["执行条件 SHA256", run["execution_profile_sha256"]]]
+    blocked_pairs = [(item, target) for item in input_blockers for target in run["targets"]
+                     if not item.get("target_ids") or target in item["target_ids"]]
+    counts["blocked"] += len(blocked_pairs)
+    for item, target in blocked_pairs:
+        result_rows.append([item.get("original_id") or item["id"], item["title"], target,
+                            tr("阻塞"), tr("待核验"), 0, "", "", item["reason"], "\n".join(item["source_refs"])])
+    if is_external(manifest):
+        summary.append(["覆盖范围", tr("仅针对提供的用例，未证明需求全覆盖。")])
     summary += [[label, counts[status]] for status, label in STATUS_LABELS.items() if status != "not-evaluated"]
     summary += [["自动化必检断言数", planned_auto], ["已检查断言数", evaluated_auto], ["通过断言数", passed_auto], ["断言检查覆盖率", f"{evaluated_auto}/{planned_auto}" if planned_auto else "不适用"], ["说明", "人工用例和阻塞项保留在明细；门禁仅反映已选自动化范围，不能证明整个项目无缺陷。"]]
     if run.get("notes"):
@@ -80,13 +93,23 @@ def render_report(results, manifest, *, results_dir=None, report_dir=None) -> by
         elif row[1] == "不适用":
             row[1] = tr(row[1])
     executed = sum(r["attempts"] > 0 for r in results["results"])
-    summary.append([tr("执行完成情况"), str(executed) + "/" + str(len(results["results"]))])
+    summary.append([tr("执行完成情况"), str(executed) + "/" + str(len(results["results"]) + len(blocked_pairs))])
     manual = sum(next(a for a in cases[r["case_id"]]["automation"] if a["target_id"] == r["target_id"])["feasibility"] == "manual" for r in results["results"])
     summary.append([tr("人工用例数"), manual])
     tr.add_table(workbook, "执行汇总", ["项目", "内容"], summary, {"项目": 30, "内容": 100})
     tr.add_table(workbook, "用例结果", ["用例编号", "用例名称", "目标编号", "状态", "自动化评估", "尝试次数", "执行工具", "实际观察", "失败或阻塞原因", "历史说明"], result_rows, {"用例名称": 40, "实际观察": 60, "失败或阻塞原因": 60})
+    if is_external(manifest):
+        tr.add_table(workbook, "用例来源", ["原始编号", "用例名称", "执行编号", "处理状态", "来源位置", "说明"],
+                     [[i.get("original_id", ""), i["title"], i.get("case_id", ""), i["disposition"],
+                       "\n".join(i["source_refs"]), i["reason"]] for i in manifest["intake"]["items"]],
+                     {"来源位置": 65, "说明": 80})
     implementations = []
     for result in results["results"]:
+        if result.get("direct_execution"):
+            direct = result["direct_execution"]
+            implementations.append([result["case_id"],result["target_id"]," / ".join(direct["tools"]),
+                                    direct["route"],"","",report_link(result.get("execution_source","")),""])
+            continue
         if not result.get("native_test"):
             continue
         native = result["native_test"]
@@ -149,7 +172,11 @@ def main():
         results_path, manifest_path = args.results.resolve(), args.manifest.resolve()
         output = args.output.resolve() if args.output else results_path.parent / "test-execution-report.xlsx"
         from artifact_layout import SUITES, case_workbook_path
-        if output in {results_path, manifest_path, *(case_workbook_path(manifest_path, s) for s in SUITES)}:
+        from artifact_tools import load_json
+        from prepare_execution_profile import is_external, source_workbook_paths
+        baseline = load_json(manifest_path)
+        inputs = source_workbook_paths(baseline, manifest_path) if is_external(baseline) else [case_workbook_path(manifest_path, s) for s in SUITES]
+        if output in {results_path, manifest_path, *inputs}:
             raise ValidationFailure(["report must not overwrite an execution or case baseline"])
         from artifact_tools import load_json
         incoming = load_json(results_path)

@@ -17,6 +17,12 @@ def output_language(artifact):
 # Chinese labels preserve existing workbook imports. They are presentation keys,
 # not business vocabulary or project-specific requirements.
 ENGLISH = {
+    '需要你确认的问题':'Question', '你的答复':'Your reply', '确认结果':'Confirmed rule',
+    '待答复':'Awaiting reply', '待补充':'Needs more information', '已确认':'Confirmed',
+    '本次不涉及':'Out of scope', '参考选项':'Possible answers', '范围说明':'Scope',
+    '请填写黄色“你的答复”列；不确定可写“待定”，也可以按编号在聊天中回答。':
+        'Fill in the yellow Your reply column, write "undecided", or reply by question ID in chat.',
+    '已处理的问题保留在下方，可展开查看。':'Earlier decisions are retained below; expand the rows to view them.',
     '需求澄清':'Requirement Clarification', '澄清状态':'Clarification Status', '答复内容':'Reply',
     '处理结论':'Resolution', '答复依据':'Reply Evidence', '阻塞整体确认':'Blocks Overall Confirmation',
     '整体业务澄清':'Initial Business Clarification', '用例同步':'Case Synchronization',
@@ -46,7 +52,7 @@ ENGLISH = {
         'Keep existing IDs. Business answers update rules, points and cases together; no separate XMind or Excel approval is needed.',
     "测试用例":"Test Cases", "必检断言":"Required Assertions", "自动化评估":"Automation Assessment",
     "运行条件":"Runtime Requirements", "设计依据":"Design Basis", "设计复查":"Design Review", "使用说明":"Instructions",
-    "用例编号":"Case ID", "模块路径":"Module Path", "用例名称":"Case Title", "优先级":"Priority", "风险":"Risk",
+    "集合选择依据":"Suite selection rationale", "用例编号":"Case ID", "模块路径":"Module Path", "用例名称":"Case Title", "优先级":"Priority", "风险":"Risk",
     "冒烟":"Smoke", "回归":"Regression", "全量":"Full", "适用目标":"Applicable Targets",
     "前置条件":"Preconditions", "测试数据":"Test Data", "操作步骤":"Actions", "步骤预期":"Step Expectations",
     "测试点编号":"Test Point IDs", "需求追溯":"Requirement References", "运行条件编号":"Runtime Requirement IDs",
@@ -77,7 +83,7 @@ ENGLISH = {
         "Step expectations support reading; required assertions determine execution judgments. After editing an expectation, review consistency between both representations and the test points.",
     "文本和数值直接填写，布尔填是/否；仅列表和对象采用 JSON。空值及不适用留空。前后不变和证据评判的比较值类型选择不适用。检查时机必须明确，证据评判填写客观标准。":
         "Enter text and numbers directly; use Yes/No for booleans and JSON only for lists and objects. Leave Null and Not Applicable values empty. Select Not Applicable for Unchanged and Evidence Review checks. Specify timing and objective evidence-review criteria.",
-    "这两张表由当前设计生成。发现遗漏时交给 Designer 更新规则、覆盖项和 XMind，再重新导出；直接修改会被拦截。":
+    "这两张表由当前设计生成。发现遗漏时交给 Designer 更新业务规则、测试点和 XMind，再重新导出；直接修改会被拦截。":
         "These sheets are generated from the current design. Ask Designer to reconcile omissions in rules, coverage and XMind before reexporting. Direct edits are rejected.",
     "修改 Excel 后使用 import-case-workbook 读回待审清单；完成语义审查后更新基线并重新导出。执行前 validate-case-workbook 必须通过。":
         "After editing Excel, use import-case-workbook to read pending changes. Review their meaning, update the baseline and reexport. validate-case-workbook must pass before execution.",
@@ -109,17 +115,17 @@ class ArtifactText:
     def labels(self, values):
         return {key:self(value) for key, value in values.items()}
 
-    def add_table(self, workbook, name, headers, rows, widths=None, choices=None):
+    def add_table(self, workbook, name, headers, rows, widths=None, choices=None, *, header_row=1):
         from xlsx_support import add_table
         sheet = add_table(workbook, self(name), [self(h) for h in headers], rows,
             {self(k):v for k,v in (widths or {}).items()},
-            {self(k):[self(v) for v in values] for k,values in (choices or {}).items()})
+            {self(k):[self(v) for v in values] for k,values in (choices or {}).items()}, header_row=header_row)
         for validation in sheet.data_validations.dataValidation:
             validation.error = self("请从下拉列表选择值")
             validation.errorTitle = self("无效值")
         return sheet
 
-    def read_table(self, workbook, name, headers):
+    def read_table(self, workbook, name, headers, *, header_row=1):
         from xlsx_support import read_table
         return [{key:row[self(key)] for key in headers}
-            for row in read_table(workbook, self(name), [self(h) for h in headers])]
+            for row in read_table(workbook, self(name), [self(h) for h in headers], header_row=header_row)]

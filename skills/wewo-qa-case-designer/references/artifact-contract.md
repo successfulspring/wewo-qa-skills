@@ -1,105 +1,57 @@
-# Tester delivery and machine state
+# Single design and tester delivery
+
+`qa-artifacts/<feature>/.qa-state/design.json` is the only authoritative design file, schema `3.0`. Sources, project, decisions, actual scope confirmation and review are stored once. The tree and cases share stable references. Extraction caches and automatic history are supporting evidence, not additional models to keep synchronized.
+
+The public files are `requirement-clarifications.xlsx`, `test-points.xmind`, and `test-cases.full.xlsx`, `test-cases.regression.xlsx`, `test-cases.smoke.xlsx`. Executor adds its execution report. Keep requests, reading caches, pending imports, transactions and history under `.qa-state/`; keep original inputs at their authorized locations. Never commit company data, credentials or sessions to the plugin repository.
+
+## Author the minimum meaningful data
+
+Inspect only the needed definitions with `<qa-tool> inspect-design --schema list`, then `--schema design`, `source`, `question`, `test_point`, `test_case`, `assertion` or `runtime_requirement`. The maintained [schema](schemas/design.schema.json) is the exact field contract, not a testing-method prescription.
+
+- `project` identifies the feature/version and actual targets; no universal platform is assumed. Choose output_language from the explicit preference, sustained conversation, then source language, defaulting to Chinese.
+- `sources` preserve title, locator, authority/version, scope/read status and exact relevant `excerpts=[{anchor,content}]`. Read all included material; do not turn excerpt count into a coverage score. Source references use `SRC-001#anchor`. Supporting or historical material cannot silently establish a changed acceptance rule.
+- `confirmation` contains the actual agreed scope, reply text, evidence_ref and recorded_at. Reuse applicable real agreement. No synthesized answer, summary-event graph or semantic snapshot hash is required.
+- `questions` have stable IDs, description, impact, source_refs, optional supported options, status, actual `answers=[{text,evidence_ref,recorded_at}]`, and a resolution when closed. Partial answers do not close a question. Retain earlier answers; add a new question for materially different wording. `point_refs` retain links after resolution. Optional `blocking=true` means the unanswered question prevents overall case design; a local unknown that permits known-scope draft design uses false or omits it. Any included unknown expectation still prevents final delivery and execution.
+- `decisions` retain consequential confirmed interpretations with actual evidence_ref/response_text; link a question when applicable. Do not duplicate every rule as a decision. `exclusions` hold source-backed category/description/reason for the human handoff, without detailed excluded cases.
+- `tree` is model-authored. Each node has id/title/children; structural kind/status and parent trace_refs may be filled mechanically. Leaves supply trace_refs and `verification={condition,action,expected}`; pending leaves supply question_refs and omit unknown expected. Root ID is TP-ROOT. No rule/unit ledger is required.
+- `cases` provide stable IDs, title, priority/risk, suite_membership and suite_rationale, targets, preparation/data, steps, assertions, automation assessment and cleanup. A step names its assertion_refs. An assertion names one leaf in test_point_refs, its observation, targets, evidence and comparison; a pending assertion omits its check. Case source_refs/test_point_refs are derived from the authored assertions/tree by apply-design. Numeric values, comparison units and criteria must agree with the business outcome.
+- `runtime_requirements` describe needed access, data and tools without passwords/tokens. Sensitive requirements use secret-reference/authenticated-session; the Executor discovers actual bindings. In-scope manual cases remain in the inventory.
+
+Author a complete candidate in a private working JSON file, then apply it atomically:
 
 ```text
-qa-artifacts/<feature>/
-|-- requirement-clarifications.xlsx # first delivered before case design
-|-- test-points.xmind
-|-- test-cases.smoke.xlsx
-|-- test-cases.regression.xlsx
-|-- test-cases.full.xlsx
-|-- test-execution-report.xlsx   # after execution
-|-- test-report/                 # native human report if produced
-`-- .qa-state/
-    |-- design-context.json
-    |-- test-points.json
-    |-- test-manifest.json
-    |-- source-cache/
-    |-- work/                    # disposable authoring helpers, never deliverables
-    `-- runs/<run-id>/           # frozen profiles/results/raw evidence
+<qa-tool> apply-design <state>/design.json --input <candidate.json>
+<qa-tool> apply-design <state>/design.json --input <candidate.json> --base-sha256 <current-file-hash>
 ```
 
-The tester first receives the business explanation and standalone requirement-clarifications.xlsx; after overall confirmation, XMind + three case Excel files accompany an updated copy of that same clarification workbook. The execution report follows execution. Keep technical handoff state under `.qa-state/` and retain it when transferring the reviewed artifact directory to Executor. Executor reuses an authorized automation workspace or creates persistent `qa-automation/<artifact-id>/` beside `qa-artifacts/`, following [independent acceptance automation](../../wewo-qa-case-executor/references/native-automation.md#workspace-and-implementation). Product source is not required.
+The first command is for a new design; subsequent updates require the current hash printed by apply/inspect. Stable IDs are explicit; preserve unchanged IDs, including when moving tree branches. Missing cases are not interpreted as updates to keep automatically: a full candidate replaces the design. Retiring a case requires `--change-note` and actual business justification; prior content is archived. Schema 3.0 rejects the old multi-file protocol.
 
-No generation helpers, automation scripts, JSON baselines, caches or draft duplicates belong at the delivery root. `validate-deliverables` enforces the four case-design files plus the independent clarification workbook and their agreement; it does not remove files. Preserve user inputs and older evidence during migration. Before case design, use `validate-clarification-workbook` for the initial standalone delivery.
+Changes invalidate the review. After actually reviewing the current candidate, add `--review-notes <authored-conclusion>` to apply-design. This records a conclusion, not proof of semantic completeness. A final candidate requires this review and no pending included expectations. Review notes can be supplied as a normal structured tool argument; quote shell text correctly.
 
-Current contracts are context 1.6, points 1.6, manifest 1.8 and case Excel 1.6; the independent clarification workbook uses format 1.0. Existing context/points 1.5 and manifest 1.7 remain readable. Missing source roles stay unknown and existing decisions retain dialogue semantics. The importer also accepts existing 1.3 Chinese, 1.4 bilingual and 1.5 embedded-question workbooks. Preserve their edits before regenerating the separated 1.6 case layout. Earlier baselines are review input: reuse verifiable sources and actual dialogue, reconcile extraction and business confirmation, then regenerate. The old requirement digest included conversation history; do not simply relabel versions or rewrite approval hashes. Store actual overall confirmation separately from scoped amendments, internal reviews and artifact stage. No helper can invent a user response.
+## Clarify, design, then publish
 
-## Delivery language
-
-The agent selects the language from the actual task; renderers use that recorded choice rather than guessing from individual strings. Apply this precedence:
-
-1. An explicit user preference for deliverables takes priority, including a later request to change it.
-2. Otherwise use the user's sustained language during requirement clarification. Quoted passages, code, identifiers or a brief reply in another language do not by themselves change it.
-3. Before clarification establishes a language, use the predominant language of the supplied requirement material. If neither provides a clear choice, default to Chinese.
-
-Record `project.output_language` as `zh-CN` or `en` in `design-context.json` and carry the same value into points and manifest. These are the currently supported fixed-label languages. Missing fields in existing baselines mean `zh-CN`; do not silently reinterpret an old workbook from its cell contents. State the selected language briefly as part of normal progress, without adding a separate confirmation gate when the evidence is clear. Keep an explicit preference until the user changes it; revisit an inferred choice if the subsequent clarification consistently establishes another language.
-
-Chinese material with Chinese clarification normally produces Chinese artifacts. English clarification normally produces English artifacts even when the original material is Chinese. Write summaries, titles, conditions, steps, explanations and review text in the selected language. Preserve exact original source/dialogue evidence, proper names, interface fields, commands, IDs, literal inputs and expected values whose spelling is part of the test oracle; explain them in the selected language rather than translating their values. The English Skill instructions do not make English the default delivery language.
-
-The bundled renderer localizes worksheet names, headers, fixed options, help text, validation prompts, and XMind sheet titles, note labels and draft notices. It does not translate authored business content; the agent must author and review that content in the selected language. Filenames, stable IDs, schema keys and machine enum values remain unchanged. Import reads the workbook's recorded locale and preserves typed values and original evidence. A language change requires reconciling edits, updating the context/points/manifest consistently and regenerating the five deliverables through the existing review and confirmation gates; never rename columns by hand or rewrite hashes to bypass a stale baseline.
-
-## Three editable suite views
-
-Smoke ⊆ regression ⊆ full. Each file contains only its cases and assertions/automation details, using shared case IDs from one manifest. Empty smoke/regression scope still gets a clearly identified empty workbook; it does not imply a passing execution gate. No arbitrary suite counts.
-
-The case, required-assertion, automation-assessment and usage-guide worksheets are visible. Their displayed names and column labels follow the recorded delivery language; preserve the generated names during ordinary editing for import compatibility. Generated derivations/review and runtime definitions are hidden support sheets, available for inspection when useful. `_baseline` is internal metadata. Case steps and data are tester-readable; no JSON editing is required for ordinary scalar values. Sorting rows is a view change. Edit automated feasibility in its detail sheet. Retain IDs and the template structure.
-
-`render-case-workbook` exports all three canonical files to the public root. `validate-case-workbook` checks all views, so editing a different suite cannot be silently ignored. `import-case-workbook` without `--workbook` merges all Excel deltas into pending state; conflicting changes to the same case or runtime need fail for reconciliation. An unchanged overlapping view never overrides an edited one. Review/import every changed view before rerendering; exporters reject unimported edits. Reviewed changes regenerate all files from the same baseline.
-
-## Draft and final state
-
-Prefer the native [structured authoring and combined delivery](efficient-authoring.md) workflow. `build-deliverables <root> --stage clarification|draft|final` performs the applicable existing validation, rendering and readback steps in one snapshot; do not repeat the unchanged full chain afterward. The individual commands below remain supported for diagnosis and legacy workflows. No combined command supplies business confirmation or semantic review.
-
-Points and manifest use stage=draft/final, independent of their review status. Legacy absent stage means final. Use status=pending plus nonempty question_refs on affected rules, coverage items/outcomes, leaves and assertions. Omit unknown expected values; a pending assertion must not carry check. Known assertions keep their real expected and typed check. Pending leaf/outcome/assertion status and question references must agree.
-
-The independent `requirement-clarifications.xlsx` is generated from context before case design and maintained through final delivery. It contains every detailed question, source, business impact, options, reply, status, conclusion and evidence. Initial case links say cases are not yet generated; real links are derived after design. All suite files show case/assertion pending status and question IDs; they do not contain the question inventory. A proposed expected value may be imported for a pending assertion without confirming it or making it executable.
-
-Follow [clarification workbook](clarification-workbook.md) for early export, response import, partial answers, closed history and migration. Its only editable business column is Reply. The shared context remains the source for generated question content/status. Rerendering must not discard human cell edits. `render-open-questions` remains an optional complete Markdown view from a validated case manifest.
-
-Local pending material questions and an unfrozen coverage plan are allowed for case draft export **after** overall confirmation. Final readiness, plan freezing, final exports and Executor reject unresolved business expectations. The initial clarification workbook is available **before** that confirmation, including unresolved overall blockers; it is not an execution baseline.
+Stage `clarification` needs sources, questions/exclusions and project information but no tree/cases/confirmation; cases and runtime requirements are empty. Stage `draft` needs actual overall scope confirmation and the authored tree/cases; local pending expectations remain linked. Stage `final` is the reviewed executable design. Do not change stage labels to bypass unanswered business questions.
 
 ```text
-<qa-tool> validate-design-context <root>/.qa-state/design-context.json --draft
-<qa-tool> requirement-digest <root>/.qa-state/design-context.json --snapshot
-<qa-tool> validate-requirement-readiness <root>/.qa-state/design-context.json --clarification
-<qa-tool> render-clarification-workbook <root>/.qa-state/design-context.json
-<qa-tool> validate-clarification-workbook <root>/.qa-state/design-context.json
-# Deliver business explanation + clarification XLSX; record real confirmation/answers.
-<qa-tool> import-clarification-workbook <root>/.qa-state/design-context.json
-# Reconcile actual cell/chat replies, preserving unresolved local questions.
-<qa-tool> validate-requirement-readiness <root>/.qa-state/design-context.json --draft --confirmed
-# Derive the draft plan, then leaves and cases. Record the performed visible-tree review.
-<qa-tool> design-review-digest <root>/.qa-state/test-points.json
-<qa-tool> render-test-points-xmind <root>/.qa-state/test-points.json --draft
-<qa-tool> render-case-workbook <root>/.qa-state/test-manifest.json --draft
-<qa-tool> validate-case-workbook <root>/.qa-state/test-manifest.json --draft
-<qa-tool> render-clarification-workbook <root>/.qa-state/design-context.json --draft
-<qa-tool> validate-deliverables <root> --draft
-# Deliver four case drafts and the updated same clarification XLSX together.
-<qa-tool> import-clarification-workbook <root>/.qa-state/design-context.json
-# Apply actual batch answers and retain closed question history.
-# Import Excel edits before regeneration, then reconcile the pending candidate.
-<qa-tool> import-case-workbook <root>/.qa-state/test-manifest.json
-# Resolve pending facts using scoped amendments; refresh the requirement audit.
-<qa-tool> validate-requirement-readiness <root>/.qa-state/design-context.json --confirmed
-# Clear candidate leaf links before freezing; reattach preserved leaves afterward.
-<qa-tool> freeze-coverage-plan <root>/.qa-state/design-context.json
-# Renew source-first, visible-tree and case reviews; set stage=final.
-<qa-tool> design-review-digest <root>/.qa-state/test-points.json
-<qa-tool> design-review-digest <root>/.qa-state/test-manifest.json
-<qa-tool> validate-design-context <root>/.qa-state/design-context.json
-<qa-tool> validate-test-points <root>/.qa-state/test-points.json
-<qa-tool> validate-test-manifest <root>/.qa-state/test-manifest.json
-<qa-tool> render-test-points-xmind <root>/.qa-state/test-points.json
-<qa-tool> render-case-workbook <root>/.qa-state/test-manifest.json
-<qa-tool> render-clarification-workbook <root>/.qa-state/design-context.json
-<qa-tool> validate-deliverables <root>
+<qa-tool> build-deliverables <root> --stage clarification
+<qa-tool> build-deliverables <root> --stage draft
+<qa-tool> build-deliverables <root> --stage final
 ```
 
-Overall understanding confirmation precedes case/XMind rendering, but follows the first independent clarification XLSX delivery. Deliver XMind and all three Excel drafts together using `--draft`; keep all five public filenames when refining and finalizing. Do not insert a separate XMind approval before cases. Use the final commands without `--draft` only after business questions are resolved and internal reviews are current.
+The operation snapshots one design, validates, renders and reads back the applicable files, then publishes them together. Failed publication retains earlier outputs. Inspect the layout report and representative normal/negative/pending/long-text content, including meaningful XMind branches. Hashes bind exported files and execution to one design revision; there is no context→points→manifest hash chain. Tool checks cannot establish exhaustive coverage or replace a real visual review.
 
-Hashes bind context → points → manifest → suite files → run. Reconcile changed business facts through actual scoped answers, retaining the initial confirmation. Refresh affected file bindings and agent reviews; do not obtain approvals merely to refresh hashes. An Excel edit becomes pending for import/review. Validators establish structural consistency, not semantic correctness, actual human authorship or exhaustive coverage.
+## Human edits and later evidence
 
-The execution handoff includes the entire reviewed artifact directory and its baselines. `candidate_route` describes the surface required by the case, not current execution readiness. Use `api` for an interface-defined acceptance target (`surface: api`); do not substitute it for a UI expectation. Executor discovers accounts, data, tools and environment access against the deployed target, without requiring product source.
+The clarification sheet shows five columns: ID, question (with useful optional choices), your reply, status and confirmed rule. The yellow reply column is editable and sits beside the question. Open questions appear first; earlier decisions can be expanded below. A short scope sheet retains the human-owned exclusions. Sources, impact, complete reply history and point/case links stay in the existing design and hidden workbook metadata, not extra tester-facing columns. Do not repeat internal source codes or boilerplate in authored questions. A confirmed rule states the adopted behavior, while the reply retains the person's original words.
 
-Later-source updates retain pre-update context, points and manifest in `.qa-state/history/<update-id>/`, after importing user edits. `source_updates.base_context_ref` points to that retained context. Carry the history with the private state during handoff so stopped coverage and amendments remain inspectable. Preserve the four case-design files and the same independent clarification workbook. Deliver a concise change explanation and update that workbook; no second question inventory is required. See [source updates](source-updates.md) for document decisions, evidence-only changes and source branch reviews.
+Preserve question IDs and generated columns. Read literal edits with `import-clarification-workbook <state>/design.json`, interpret them against the original question, append the real reply/evidence and update affected design. An imported answer alone does not close a question or authorize an expected result. Retain answered and excluded questions with their history. The current runtime can read the previous 12-column clarification format 2.0 for a schema-3.0 design: import and reconcile its replies before regenerating format 3.0. This presentation migration does not migrate an older multi-file design. Never reword a question underneath an unprocessed reply.
+
+All three case workbooks are editable views of the same case pool. Preserve IDs and template columns. Edit business fields, assertions, suite selection/rationale, automation assessments and runtime needs; generated module paths, summaries and source/review sheets are read-only. Row sorting does not change the design. Business formulas are rejected. Use `import-case-workbook <state>/design.json` to create `design.pending.json`; conflicting edits to the same shared field require reconciliation. Unchanged overlapping views never undo an edit.
+
+Review imported edits and update affected tree expectations before applying the candidate. Existing exports are checked before application/re-export to prevent loss of unreviewed changes. Added materials go into the same sources list; preserve source versions and reply evidence. The model chooses affected cases; the tool does not infer business impact or approve development reports. Rebuild all views after the reviewed update.
+
+## Migration and execution handoff
+
+Preserve earlier 1.x/2.x directories intact. Use the matching earlier runtime to read their existing human edits; then author schema 3.0 in a separate directory, carrying forward applicable source/version evidence, actual confirmations/replies, stable IDs, authored hierarchy and case content. Reconcile any conflicting edits before migration. Do not retain a second live context/points/manifest alongside design.json or merely change a version label. Historical execution records remain with their original design.
+
+Executor reads reviewed final design.json and the current editable views, resolves actual environment prerequisites and executes through suitable direct tools or existing scripts. Stable repeated scenarios may become reusable tests in an independent workspace; writing scripts is not a prerequisite. Handoff includes the whole artifact directory, including `.qa-state/`; no product source is required. Report observed results separately from generated design or reviewed expectations.

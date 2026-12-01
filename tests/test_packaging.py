@@ -76,6 +76,7 @@ class RuntimeArchiveTests(unittest.TestCase):
         self.entries = {
             "README.md": b"[license](LICENSE)", "LICENSE": b"Synthetic fixture",
             "THIRD_PARTY_NOTICES.md": b"Synthetic fixture", "skills/runtime-tool.md": b"Runtime",
+            "skills/testing-scope.md": b"Synthetic scope policy fixture",
             "bin/windows-x64/wewo-qa.exe": payload,
             "bin/windows-x64/runtime.json": json.dumps({"version":"0.2.0","sha256":hashlib.sha256(payload).hexdigest(),"contract_sha256":"0"*64}).encode(),
         }

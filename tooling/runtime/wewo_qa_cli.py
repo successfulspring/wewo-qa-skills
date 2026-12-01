@@ -15,13 +15,7 @@ if not getattr(sys, "frozen", False):
 
 import prepare_execution_profile
 import case_workbook
-import design_context
-import requirement_coverage
-import requirement_readiness
-import source_updates
-import question_delivery
 import question_workbook
-import design_review
 import extract_source
 import judge_execution_results
 import native_execution
@@ -29,36 +23,27 @@ import execution_summary
 import deliverables
 import render_execution_report
 import render_test_points_xmind
-import design_validation
-import design_authoring
+import design_state
 import design_pipeline
 import execution_validation
 from runtime_version import VERSION
 
 
 COMMANDS = {
-    "apply-design": design_authoring.main,
-    "record-design-dialogue": design_authoring.dialogue_main,
-    "inspect-design": design_authoring.inspect_main,
+    "apply-design": design_state.main,
+    "inspect-design": design_state.inspect_main,
     "build-deliverables": design_pipeline.main,
     "extract-source": extract_source.main,
-    "validate-design-context": design_context.main,
-    "requirement-digest": design_context.digest_main,
-    "validate-requirement-readiness": requirement_readiness.main,
-    "summarize-source-update": source_updates.main,
-    "render-open-questions": question_delivery.main,
     "render-clarification-workbook": question_workbook.render_main,
     "import-clarification-workbook": question_workbook.import_main,
     "validate-clarification-workbook": question_workbook.validate_main,
-    "design-review-digest": design_review.main,
-    "freeze-coverage-plan": requirement_coverage.main,
-    "validate-test-points": design_validation.points_main,
     "render-test-points-xmind": render_test_points_xmind.main,
-    "validate-test-manifest": design_validation.manifest_main,
+    "validate-design": design_state.validate_main,
     "render-case-workbook": case_workbook.render_main,
     "import-case-workbook": case_workbook.import_main,
     "validate-case-workbook": case_workbook.validate_main,
     "prepare-execution-profile": prepare_execution_profile.main,
+    "inspect-execution-input": prepare_execution_profile.inspect_input_main,
     "validate-execution-profile": execution_validation.profile_main,
     "validate-execution-results": execution_validation.results_main,
     "judge-execution-results": judge_execution_results.main,

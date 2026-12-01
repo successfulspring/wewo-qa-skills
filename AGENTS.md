@@ -2,7 +2,7 @@
 
 - Keep `skills/` as the single canonical Skill tree for every host.
 - Keep shared runtime instructions in `skills/runtime-tool.md`; keep essential maintainer instructions in `README.md` and generated build/package work outside the repository.
-- Keep Case Designer limited to requirement clarification and tester-facing case design; it does not inspect product source. Case Executor uses reviewed cases and the deployed test environment to generate/run durable acceptance automation in an independent test workspace; product source is not required.
+- Keep Case Designer limited to requirement clarification and tester-facing case design; it does not inspect product source. Case Executor executes reviewed cases on the deployed test environment through suitable direct tools or reusable scripts. Persist scripts for stable repeated scenarios in an independent test workspace; product source and scripts are not prerequisites for direct execution.
 - Preserve the reviewed cases' business evidence: UI or interface-defined acceptance tests and relevant setup/checks. Do not substitute mocked/unit-only checks for end-to-end acceptance, add unrelated developer test scope, or change production implementation.
 - Do not hardcode Web, mobile, desktop, iOS, Android, or a page-based interface as a universal project target.
 - Bundled artifact tooling must not require tester-installed language runtimes. Generated automation reuses suitable existing or agent-provided test runtimes and declared dependencies; disclose unavailable execution infrastructure.

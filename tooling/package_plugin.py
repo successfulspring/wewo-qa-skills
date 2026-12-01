@@ -28,14 +28,14 @@ def validate_archive(path, target, *, expected_contract=None):
                 raise ValueError("unsafe archive path: " + name)
             if parts[0] not in {"skills", "bin", ".agents", ".codex-plugin", ".claude-plugin", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md"}:
                 raise ValueError("unapproved root content in runtime archive: " + name)
-            if name.startswith(("tooling/", "tests/", "docs/", ".git/", ".github/", ".codex/")) or any(p in {"scripts", "__pycache__"} or p.startswith(".tmp-") for p in parts) or name.endswith((".py", ".pyc")):
+            if any(p in {"scripts", "__pycache__"} or p.startswith(".tmp-") for p in parts) or name.endswith((".py", ".pyc")):
                 raise ValueError("maintenance content in runtime archive: " + name)
         binary = f"bin/{target}/wewo-qa" + (".exe" if target == "windows-x64" else "")
         runtime_names = {binary, f"bin/{target}/runtime.json"}
         if {n for n in names if n.startswith("bin/")} != runtime_names:
             raise ValueError("archive must contain exactly one host runtime and its record")
         required = {p.as_posix() for p in (*MANIFESTS, *MARKETPLACES)} | {
-            "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "skills/runtime-tool.md",
+            "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "skills/runtime-tool.md", "skills/testing-scope.md",
             *(f"skills/{skill}/SKILL.md" for skill in EXPECTED_SKILLS),
         }
         if not required <= set(names):
