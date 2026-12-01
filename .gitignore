@@ -1,9 +1,6 @@
-__pycache__/
-*.py[cod]
+node_modules/
 .render-check-*/
 .tmp-validation/
-.tmp-pyinstaller/
-.tmp-build-venv/
 .tmp-runtime-artifacts/
 dist/
 build/

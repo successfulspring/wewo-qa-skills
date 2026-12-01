@@ -1,3 +1,4 @@
 * text=auto eol=lf
-*.exe binary
-bin/*/wewo-qa binary
+*.zip binary
+bin/*.mjs binary linguist-generated=true
+bin/THIRD_PARTY_LICENSES.txt -text -whitespace

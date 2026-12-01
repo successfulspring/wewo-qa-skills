@@ -69,9 +69,11 @@ Both execution modes preserve environment, preparation and cleanup observations.
 
 ## Runtime readiness
 
-Verify the tools needed by the chosen mode. Direct interaction does not require a runner or test workspace. For reusable scripts, reuse declared automation tooling and host-provided runtimes; configure dependencies inside the authorized independent workspace and verify an actual launch. Do not claim a browser install, device connection or login worked without checking. Avoid modifying global development environments unnecessarily.
+Inspect the current host's callable browser, computer-use and interface tools before proposing additional installation. Do not infer availability from an agent's name, a configured MCP entry or a previous machine's success. On the authorized target or an isolated fixture, establish a real connection and capture an observation; perform only prepared, authorized interactions. Record the host/tool identity and actual evidence in the existing profile. Reuse suitable working tools; do not install duplicate browser stacks just because the plugin contains no MCP configuration. Windows is the agent execution host, not a restriction on the deployed project's server OS or reviewed target surfaces.
 
-Missing capabilities leave affected pairs blocked with the exact resource/action needed. Lack of product source is not a blocker. Resolve missing business rules with the source owner, through Designer when maintaining its baseline; ordinary runtime setup belongs here.
+Direct interaction does not require a runner or test workspace. For reusable scripts, reuse declared automation tooling and host-provided runtimes; the agent may prepare dependencies inside its authorized independent workspace and must verify a launch. Do not ask testers to install language runtimes, package managers, browser drivers or configure MCP. Do not modify global environments or install extensions outside existing authorization. Browser/account control consent and target login remain normal authorization steps; do not bypass them to make installation appear seamless.
+
+Use bounded connection/launch attempts. A missing or broken tool leaves affected pairs blocked with preserved diagnostics and the specific maintainer action needed; continue independently ready pairs. Do not route technical setup questions into the tester's business clarification list, silently omit cases, repeat the same failed setup indefinitely or claim a successful launch without evidence. Lack of product source is not a blocker. Missing business rules still go to their owner, through Designer when maintaining its baseline.
 
 ## Company scope preflight
 

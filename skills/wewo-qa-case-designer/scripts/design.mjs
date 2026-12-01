@@ -1,0 +1,315 @@
+import fs from "node:fs";
+import path from "node:path";
+import {
+  ValidationFailure,
+  fail,
+  clone,
+  schemaErrors,
+  DESIGN_SCHEMA,
+  byId,
+  duplicates,
+  walk,
+  unique,
+  equal,
+  sameSet,
+  now,
+  loadJson,
+  fileHash,
+  publishBatch,
+  operation,
+  SUITES,
+  workbookPath,
+  reviewErrors,
+} from "../../../tooling/runtime/core.mjs";
+import { validateManifest } from "../../../tooling/runtime/validation.mjs";
+import {
+  readCaseWorkbook,
+  editsPreserved,
+  protectAnswers,
+} from "./workbooks.mjs";
+
+export function validateStructure(
+  d,
+  { final = false, requireTree = false } = {},
+) {
+  if (d?.schema_version !== "3.0")
+    throw new ValidationFailure([
+      "design schema 3.0 required; preserve earlier directories and migrate their reviewed content and edits explicitly",
+    ]);
+  fail(schemaErrors(d, DESIGN_SCHEMA));
+  const errors = [],
+    sources = byId(d.sources),
+    decisions = byId(d.decisions),
+    questions = byId(d.questions);
+  for (const field of ["sources", "decisions", "questions", "exclusions"])
+    for (const id of duplicates(d[field].map((x) => x.id)))
+      errors.push(`duplicate ${field} id: ${id}`);
+  function trace(ref, label, included = false) {
+    const [id, anchor] = ref.split("#"),
+      s = sources[id];
+    if (s) {
+      if (anchor !== undefined && !s.excerpts.some((x) => x.anchor === anchor))
+        errors.push(label + ": unknown source anchor " + ref);
+      if (included && (s.scope !== "included" || s.read_status !== "read"))
+        errors.push(
+          label +
+            ": excluded/unread source cannot establish a test expectation",
+        );
+      if (
+        included &&
+        d.exclusions.some(
+          (x) => x.source_refs.includes(ref) || x.source_refs.includes(id),
+        )
+      )
+        errors.push(label + ": excluded business source is human-owned");
+    } else if (decisions[id] && anchor === undefined) {
+      if (included && decisions[id].status !== "confirmed")
+        errors.push(label + ": test expectation requires a confirmed decision");
+    } else errors.push(label + ": unknown source or decision " + ref);
+  }
+  for (const s of d.sources) {
+    for (const id of duplicates(s.excerpts.map((x) => x.anchor)))
+      errors.push(s.id + ": duplicate source anchor " + id);
+    if (s.scope === "included" && s.read_status !== "read")
+      errors.push(s.id + ": included material must be read");
+    if (s.scope === "excluded" && !s.exclusion_reason?.trim())
+      errors.push(s.id + ": excluded material needs a reason");
+  }
+  for (const item of [...d.questions, ...d.exclusions, ...d.decisions])
+    for (const ref of item.source_refs ?? []) trace(ref, item.id);
+  for (const decision of d.decisions) {
+    if (decision.question_id && !questions[decision.question_id])
+      errors.push(decision.id + ": unknown question");
+    if (decision.status === "superseded") {
+      const seen = new Set([decision.id]);
+      let node = decision;
+      while (node.status === "superseded") {
+        const ref = node.superseded_by;
+        if (!decisions[ref] || seen.has(ref)) {
+          errors.push(decision.id + ": missing or cyclic replacement decision");
+          break;
+        }
+        seen.add(ref);
+        node = decisions[ref];
+      }
+    } else if (final && decision.status !== "confirmed")
+      errors.push(decision.id + ": unconfirmed business decision");
+  }
+  for (const q of d.questions) {
+    if (q.status !== "open" && (!q.answers.length || !q.resolution?.trim()))
+      errors.push(q.id + ": resolution needs an actual reply and a conclusion");
+    if (
+      q.status === "open" &&
+      (final || (q.blocking && d.stage !== "clarification"))
+    )
+      errors.push(q.id + ": unresolved business question");
+  }
+  if (d.stage !== "clarification" && !d.confirmation)
+    errors.push("record actual overall scope confirmation before case design");
+  if (final) {
+    if (d.stage !== "final") errors.push("draft design cannot enter execution");
+    if (d.review.status !== "confirmed" || !d.review.reviewed_at)
+      errors.push("design review is pending");
+    errors.push(...reviewErrors(d.review, { final: true }));
+  }
+  if (requireTree && !d.tree) errors.push("authored business tree is required");
+  if (d.tree) {
+    const nodes = [...walk(d.tree)],
+      ids = new Set(nodes.map((n) => n.id));
+    for (const id of duplicates(nodes.map((n) => n.id)))
+      errors.push("duplicate test point id: " + id);
+    if (
+      d.tree.id !== "TP-ROOT" ||
+      d.tree.kind !== "root" ||
+      !d.tree.children.length
+    )
+      errors.push(
+        "business tree requires TP-ROOT and meaningful child branches",
+      );
+    for (const n of nodes) {
+      if (n !== d.tree && (n.id === "TP-ROOT" || n.kind === "root"))
+        errors.push(n.id + ": invalid nested root");
+      if (!n.children.length && (!n.trace_refs.length || !n.verification))
+        errors.push(n.id + ": leaf needs source-backed verification");
+      for (const ref of n.trace_refs) trace(ref, n.id, true);
+      if (n.status === "pending") {
+        if (final)
+          errors.push(n.id + ": pending expectation cannot be finalized");
+        for (const ref of n.question_refs ?? [])
+          if (questions[ref]?.status !== "open")
+            errors.push(
+              n.id + ": pending expectation requires an open question",
+            );
+      } else if (final && n.status !== "confirmed")
+        errors.push(n.id + ": unconfirmed test point");
+    }
+    for (const q of d.questions)
+      if ((q.point_refs ?? []).some((id) => !ids.has(id)))
+        errors.push(q.id + ": unknown linked test point");
+  } else if (d.cases.length)
+    errors.push("cases require an authored business tree");
+  fail(errors);
+}
+export function normalize(design) {
+  const d = clone(design);
+  d.schema_version ??= "3.0";
+  for (const key of [
+    "decisions",
+    "questions",
+    "exclusions",
+    "cases",
+    "runtime_requirements",
+  ])
+    d[key] ??= [];
+  d.review ??= { status: "pending" };
+  function tree(n, root = false) {
+    n.children ??= [];
+    n.kind ??= root ? "root" : n.children.length ? "feature" : "oracle";
+    n.status ??= "confirmed";
+    n.children.forEach((c) => tree(c));
+    if (n.children.length)
+      n.trace_refs = unique(n.children.flatMap((c) => c.trace_refs)).sort();
+  }
+  if (d.tree) {
+    tree(d.tree, true);
+    const leaves = byId([...walk(d.tree)].filter((n) => !n.children.length));
+    for (const c of d.cases) {
+      const refs = unique(c.assertions.flatMap((a) => a.test_point_refs));
+      if (!sameSet(c.test_point_refs ?? [], refs)) c.test_point_refs = refs;
+      const sources = unique(
+        refs.flatMap((id) => leaves[id]?.trace_refs ?? []),
+      );
+      if (!sameSet(c.source_refs ?? [], sources)) c.source_refs = sources;
+    }
+  }
+  return d;
+}
+export async function protectEdits(p, candidate) {
+  for (const suite of SUITES) {
+    const book = workbookPath(p, suite);
+    if (!fs.existsSync(book)) continue;
+    const { edited, original } = await readCaseWorkbook(book);
+    for (const key of ["cases", "runtime_requirements"])
+      if (
+        !editsPreserved(
+          byId(original[key]),
+          byId(edited[key]),
+          byId(candidate[key]),
+        )
+      )
+        throw new ValidationFailure([
+          path.basename(book) +
+            ": unreviewed edits; import and reconcile before applying",
+        ]);
+  }
+  await protectAnswers(p, candidate);
+}
+const omit = (d, keys) =>
+  Object.fromEntries(Object.entries(d).filter(([k]) => !keys.includes(k)));
+export async function applyDesign(
+  p,
+  candidate,
+  { baseSha256 = null, reviewNotes = null, changeNote = null } = {},
+) {
+  return operation(async () => {
+    p = path.resolve(p);
+    if (path.basename(p) !== "design.json")
+      throw new ValidationFailure([
+        "the canonical file must be named design.json",
+      ]);
+    if (
+      ["design-context.json", "test-points.json", "test-manifest.json"].some(
+        (n) => fs.existsSync(path.join(path.dirname(p), n)),
+      )
+    )
+      throw new ValidationFailure([
+        "preserve the old delivery directory; migrate to a separate directory",
+      ]);
+    const digest = fs.existsSync(p) ? fileHash(p) : null;
+    if (digest !== baseSha256)
+      throw new ValidationFailure([
+        "stale design revision; reread before applying",
+      ]);
+    const original = digest ? loadJson(p) : null;
+    try {
+      candidate = normalize(candidate);
+    } catch (e) {
+      throw new ValidationFailure([
+        "invalid authored design structure: " + e.message,
+      ]);
+    }
+    if (
+      !original ||
+      !equal(
+        omit(original, ["review", "stage", "generated_at"]),
+        omit(candidate, ["review", "stage", "generated_at"]),
+      )
+    ) {
+      const findings = candidate.review.findings;
+      candidate.review = {
+        status: "pending",
+        ...(findings?.length ? { findings } : {}),
+      };
+    }
+    if (reviewNotes !== null) {
+      if (!reviewNotes.trim())
+        throw new ValidationFailure(["review requires an authored conclusion"]);
+      candidate.review = {
+        ...candidate.review,
+        status: "confirmed",
+        notes: reviewNotes,
+        reviewed_at: now(),
+      };
+    }
+    if (
+      original &&
+      equal(omit(original, ["generated_at"]), omit(candidate, ["generated_at"]))
+    ) {
+      validateManifest(original, { final: original.stage === "final" });
+      await protectEdits(p, original);
+      return original;
+    }
+    candidate.generated_at = now();
+    validateManifest(candidate, { final: candidate.stage === "final" });
+    if (original) {
+      const qs = byId(candidate.questions);
+      for (const old of original.questions)
+        if (
+          !qs[old.id] ||
+          !equal(qs[old.id].answers.slice(0, old.answers.length), old.answers)
+        )
+          throw new ValidationFailure([
+            old.id + ": retain question and actual reply history",
+          ]);
+      if (
+        original.cases.some(
+          (c) => !candidate.cases.some((n) => n.id === c.id),
+        ) &&
+        !changeNote?.trim()
+      )
+        throw new ValidationFailure([
+          "retiring cases requires a change note; the prior design is retained automatically",
+        ]);
+      await protectEdits(p, candidate);
+    }
+    const files = new Map([[p, JSON.stringify(candidate, null, 2) + "\n"]]);
+    if (original) {
+      const archive = path.join(path.dirname(p), "history", digest + ".json");
+      if (!fs.existsSync(archive))
+        files.set(
+          archive,
+          JSON.stringify(
+            { design: original, change_note: changeNote ?? "" },
+            null,
+            2,
+          ) + "\n",
+        );
+    }
+    await publishBatch(
+      files,
+      path.join(path.dirname(p), "work", "transactions"),
+      { [p]: digest },
+    );
+    return candidate;
+  });
+}

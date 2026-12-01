@@ -1,6 +1,6 @@
 # Wewo QA Skills
 
-面向测试人员的 Codex / Claude Code 插件，当前版本 **0.5.0**。
+面向 Windows 测试电脑的 Codex / Claude Code 插件，当前版本 **0.5.1**。
 
 | Skill | 职责 |
 | --- | --- |
@@ -49,7 +49,7 @@ qa-automation/<artifact-id>/         # 有脚本复用需求时才创建
 Codex：添加市场后，在桌面插件界面安装 `wewo-qa-skills`。
 
 ```text
-codex plugin marketplace add successfulspring/wewo-qa-skills
+codex plugin marketplace add successfulspring/wewo-qa-skills --ref main --sparse .agents/plugins
 ```
 
 Claude Code：添加市场，再安装插件。
@@ -62,54 +62,48 @@ claude plugin install wewo-qa-skills@wewo-qa-skills
 
 新会话中使用 `$wewo-qa-case-designer` / `$wewo-qa-case-executor`；Claude Code 使用 `/wewo-qa-skills:wewo-qa-case-designer` / `/wewo-qa-skills:wewo-qa-case-executor`。
 
-Git 市场安装取得完整源码仓库。CI 同时提供按系统裁剪的 ZIP 分发包，只包含 Skill 指令、插件配置、许可说明和当前系统的运行工具，排除维护源码和仓库测试。本地插件加载方式取决于宿主；ZIP 不会自动替换市场安装。
+插件自带 `.mjs` 文件处理工具及已打包的依赖，由 Agent 自动寻找并验证电脑或宿主已有的 Node.js（至少 22.13.0）。测试人员无需安装 Python、运行 npm 或配置依赖，只需提供需求或用例、测试环境及必要的登录授权。公司推广前由维护者确认 Node 版本和宿主能力；缺失或版本不符时交维护者处理，不能假定所有电脑都已具备。Windows 指 Agent 所在的执行环境，与被测项目部署在 Linux 或 Windows 服务器无关。
+
+执行 Skill 会先验证当前 Agent 的浏览器、Computer Use 或接口工具能否实际连接和观察目标，再执行用例。插件安装成功不等于所有 Agent 已具备这些控制能力；公司推广前须按实际使用的宿主版本完成安装及执行验收。缺少能力时明确报告受影响用例，不让测试人员安装运行环境，也不把未执行的用例算作通过。
+
+Git 市场安装仍会取得插件仓库及其历史；上面的稀疏参数只缩小市场目录的获取范围，不会过滤插件源码历史。CI 提供运行 ZIP，只包含 Skill 指令、插件配置、许可说明、JavaScript 工具和必要 PDF 资源，排除维护源码、仓库测试、node_modules 和 Git 状态。ZIP 不会自动替换市场安装。日常从 `main` 更新，不依赖 Tag 或 Release。
 
 源码许可：[MIT](LICENSE)。运行工具依赖声明：[Third-party notices](THIRD_PARTY_NOTICES.md)。
 
 ## 维护仓库
 
-```text
-skills/   两个 Skill 的规范、资源和构建输入；共同运行说明只有一份
-bin/      各系统运行工具及版本、源码契约和文件哈希记录
-tooling/  构建、校验、打包及共享运行源码
-tests/    工具回归测试和合成夹具
-.github/  构建与分发流程
-```
+`skills/` 是唯一规范源，Designer 与 Executor 各自拥有规范、数据格式和工具源代码；共同说明位于 `skills/runtime-tool.md`。`tooling/` 保存共享运行代码、构建及包校验；`tests/` 保存合成夹具和回归测试；`bin/` 保存实际随插件分发的运行文件。
 
-`skills/` 是唯一规范源，安装包从它生成。源码和工具测试供维护者使用，构建临时文件位于系统临时目录。版本变更通过 Git 历史查看。
-
-维护者使用 Python 3.12，安装依赖后验证仓库：
+维护者使用 Node >=22.13.0。仅维护工作需要 npm；安装后的插件不下载依赖。先验证仓库当前分发的文件，再针对源代码或依赖变更重建：
 
 ```text
-python -m pip install -r tooling/requirements-dev.txt
-python -B -m unittest discover -s tests
-python -B tooling/validate_package.py
+npm ci --ignore-scripts
+npm test
+npm run validate
 claude plugin validate .claude-plugin/plugin.json
 claude plugin validate .claude-plugin/marketplace.json --strict
 ```
 
-如宿主提供 Skill 校验器，再分别校验两个 `SKILL.md`。根目录 `CLAUDE.md` 是维护上下文，Claude 插件校验可能提示它不作为安装插件的项目上下文加载。
-
-修改运行源码后，在对应系统重建、运行冒烟检查并打包：
+源代码、schema、锁定依赖或构建逻辑改变时，校验会明确提示运行包过期；完成源代码回归后运行 `npm run build`，再通过全部校验。运行版本在 `tooling/runtime/core.mjs`，构建记录在 `bin/runtime.json`，包含源码契约以及每个分发文件的哈希和体积。两个宿主插件版本和 package.json 保持一致；只改 Skill 规则、文档或插件版本时可复用运行包，但不能绕过契约检查。维护依赖变更须同步 package-lock.json 及许可声明。
 
 ```text
-python -B tooling/build_runtime.py --output-dir bin/<host-target>
-python -B tooling/smoke_runtime.py --runtime bin/<host-target>/wewo-qa
-python -B tooling/package_plugin.py --target <host-target> --output <outside-repository>/wewo-qa-skills.zip
+npm run build
+npm test
+npm run validate
+node tooling/package.mjs --output <outside-repository>/wewo-qa-skills.zip
+node tooling/package.mjs --smoke <outside-repository>/wewo-qa-skills.zip
 ```
 
-目标为 `windows-x64`、`linux-x64`、`macos-arm64`、`macos-x64`；Windows 文件名为 `wewo-qa.exe`。普通包校验会列出待重建的目标，不能代替发布检查。四个平台完成构建、原生冒烟和打包后，发布前必须执行：
+打包输出必须是仓库外的新文件。归档只包含运行所需文件；打包后的 README 去掉本维护章节。冒烟测试将实际 ZIP 解压到临时目录，用明确的 Node 路径运行，在空工作目录完成导出回读、人工 Excel 接入、真实合成脚本执行、汇总报告及 PDF 提取；不会给安装包复制 node_modules 或运行 npm。维护侧合成夹具仍使用开发依赖，不能把这一检查当作真实公司业务验收。
 
-```text
-python -B tooling/validate_package.py --release
-```
+`tooling/benchmark.mjs design` 使用 `--baseline`、`--candidate`、`--artifacts`、`--output`、`--repeat` 对两版已打包 Node 工具交替回放同一份设计，保存哈希及耗时并检查基线未变。`tooling/benchmark.mjs ui --capture <json> --output <directory>` 复核合成 UI 的真实 before/after 观测；它只测观测判定，不驱动浏览器，也不产生业务验收通过结论。输入、输出均留在仓库外。不能用导出耗时或合成判定替代模型覆盖质量、Token 成本和实际测试效果评估。
 
-性能回放工具 `tooling/benchmark_designer.py` 接收 `--baseline`、`--candidate`、`--artifacts`、`--output` 和 `--repeat`。两版工具必须支持同一数据契约。它在仓库外复制固定设计数据，交替运行两版工具，确认业务及用例基线未变，并报告每次和中位耗时；`--native` 在 Windows 上比较打包运行工具。公司输入和结果仅留本地。端到端对话试用另行记录，不能用导出计时替代。
+CI 在 Windows 的最低支持版本和当前支持的 Node 24 上验证已提交的运行包，再打包、对解压产物执行冒烟；不会先重建来掩盖仓库中的旧文件。宿主提供校验器时还需分别验证插件和两个 SKILL.md。维护侧校验器自身的环境不是插件运行依赖。普通规则更新无需重建运行工具；CI 不推送仓库、不创建 Tag/Release，也不更新已安装插件。
 
-CI 在各平台构建、冒烟和打包，再收集四个平台的产物检查版本、源码契约和文件哈希。CI 上传的运行工具及 ZIP **不会自动写回 Git 仓库或更新已安装插件**；从 Git 市场分发时，维护者仍须确保仓库中的对应运行工具已同步。打包后的 README 保留测试人员说明，去掉本维护章节。
+推广验收需在公司实际 Codex、Claude Code 等宿主和版本中覆盖新安装、升级、澄清及三套用例导出/回读；先用隔离测试页完成实际操作、断言、取证和报告，再用真实内部模块评估业务效果与成本。确认已有或宿主提供的 Node 版本；浏览器控制能力由宿主或维护者集成。缺工具、失败或缺证据时必须明确阻塞。不能让测试人员配置环境；账号登录、系统授权和业务确认保留正常流程。脚本回归不能替代这项验收。
 
-`tooling/requirements-dev.txt` 声明构建依赖范围，并非每个平台的依赖锁定清单。更新依赖或运行工具时，根据实际构建环境和二进制收集内容核对第三方声明，包括传递依赖、可选依赖和本机库；PyInstaller 构建工具与被打入产物的组件应分别说明。
+0.5.1 发布时已备份并从 Git 历史移除旧多平台原生程序，保留源码演进记录。历史提交编号因此改变；旧克隆和已有插件市场缓存需要重新获取仓库，普通更新不保证自动回收旧对象。处理旧目录前保留未提交修改、测试产物和授权信息；后续只维护已打包的 Node 工具，不再提交内嵌语言运行时。
 
-安装说明、插件链接和两个宿主的市场清单应指向本仓库；更新发布配置后运行包校验，确保来源一致。
+运行包依赖及许可由锁定版本和实际打包内容生成，完整许可位于 `bin/THIRD_PARTY_LICENSES.txt`，PDF 字体/CMap 的许可随资源 ZIP 保留。工具不打包 Node 可执行文件或原生 canvas 模块。
 
-工具校验通过只说明产物和执行证据符合约束，业务理解及覆盖仍需测试人员确认。第三方声明随运行工具分发；公司产物、凭据和登录态不提交到仓库。仅在用户明确要求上传当前修改时推送远端仓库。
+安装说明和两个宿主市场清单须指向同一仓库。工具校验只说明机械约束及证据协议成立，业务理解和覆盖仍需测试评审。公司产物、凭据和登录态不提交。仅在用户明确要求上传当前修改时推送。

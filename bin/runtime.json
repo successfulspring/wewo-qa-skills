@@ -1,0 +1,24 @@
+{
+  "format": "wewo-qa-node-runtime/1",
+  "version": "0.5.1",
+  "node": ">=22.13.0",
+  "contract_sha256": "b0731ae3aa6390a4ee6a09630127b55ae473bdbc549c8d18069c28f06571c4d7",
+  "files": {
+    "wewo-qa.mjs": {
+      "sha256": "166c45c68e8c521ad5ab9a09f2f79dd887a7da032d39c60be90f2b48c5fec5fd",
+      "bytes": 1523931
+    },
+    "pdf.worker.mjs": {
+      "sha256": "8336aabf764cb08c818555a2fd2545e4fed10837146de927564875c93b3c4f83",
+      "bytes": 2436164
+    },
+    "pdf-assets.zip": {
+      "sha256": "f4d1414d51423d783a9747c0bf44088031480691a1a65865628779be8ec9b37a",
+      "bytes": 1544211
+    },
+    "THIRD_PARTY_LICENSES.txt": {
+      "sha256": "fa18795cd2f5a04c8f5d819e032aff4736dabab9f826482515384102970ed742",
+      "bytes": 121991
+    }
+  }
+}
