@@ -202,7 +202,16 @@ export function directExecutionIssues(result, c, run, base) {
       if (timestamp(r.captured_at) < start || timestamp(r.captured_at) > end)
         error("direct assertion observation is outside preparation/cleanup");
     }
-  if (run.execution_status !== "completed")
+  if (
+    run.execution_status !== "completed" &&
+    !(
+      run.execution_status === "interrupted" &&
+      result.finished_at &&
+      timestamp(result.finished_at) <= timestamp(run.finished_at) &&
+      timestamp(result.finished_at) >=
+        timestamp(cleanup.captured_at ?? run.finished_at)
+    )
+  )
     issues.push("direct invocation was interrupted or is unfinished");
   return issues;
 }

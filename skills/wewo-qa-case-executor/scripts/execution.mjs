@@ -19,10 +19,19 @@ import {
   fileHash,
   workbookPath,
   now,
+  uuid,
+  writeJson,
+  publishBatch,
+  timestamp,
+  SUITES,
 } from "../../../tooling/runtime/core.mjs";
 import { extractSource } from "../../wewo-qa-case-designer/scripts/sources.mjs";
 import { validateCaseWorkbooks } from "../../wewo-qa-case-designer/scripts/workbooks.mjs";
-import { validateProfile } from "../../../tooling/runtime/validation.mjs";
+import {
+  validateProfile,
+  validateProfileFile,
+  validateResults,
+} from "../../../tooling/runtime/validation.mjs";
 
 export const INPUT_VERSION = "execution-cases/1";
 export const isExternal = (m) => m?.schema_version === INPUT_VERSION;
@@ -273,7 +282,31 @@ export const runtimeIds = (c, t) =>
   unique([
     ...c.runtime_requirement_refs,
     ...c.automation.find((a) => a.target_id === t).runtime_requirement_refs,
+    ...c.assertions
+      .filter((a) => a.target_ids.includes(t))
+      .flatMap((a) => a.runtime_requirement_refs ?? []),
   ]);
+export function deferredRequirements(p, c, t) {
+  const ids = new Set(
+    (
+      p.case_readiness.find((r) => r.case_id === c.id && r.target_id === t)
+        ?.deferred_assertions ?? []
+    ).map((a) => a.assertion_id),
+  );
+  const common = [
+    ...c.runtime_requirement_refs,
+    ...c.automation.find((a) => a.target_id === t).runtime_requirement_refs,
+    ...c.assertions
+      .filter((a) => a.target_ids.includes(t) && !ids.has(a.id))
+      .flatMap((a) => a.runtime_requirement_refs ?? []),
+  ];
+  return difference(
+    c.assertions
+      .filter((a) => ids.has(a.id))
+      .flatMap((a) => a.runtime_requirement_refs ?? []),
+    common,
+  );
+}
 export const expectedRuntimeIds = (m, s, t) =>
   unique(
     selectedPairs(m, s, t)
@@ -371,26 +404,61 @@ export function validateReadiness(p, m) {
             id,
         );
     }
-    if (r.status === "ready") {
+    const deferred = r.deferred_assertions ?? [];
+    if (r.status !== "partial" && deferred.length)
+      errors.push(label + ": deferred assertions require partial readiness");
+    if (r.status === "partial") {
+      const planned = c.assertions.filter((a) =>
+        a.target_ids.includes(r.target_id),
+      );
+      if (
+        !r.reason.trim() ||
+        !deferred.length ||
+        deferred.length >= planned.length ||
+        new Set(deferred.map((a) => a.assertion_id)).size !== deferred.length ||
+        deferred.some((a) => !planned.some((p) => p.id === a.assertion_id))
+      )
+        errors.push(
+          label +
+            ": partial readiness needs distinct deferred checks and at least one independently executable check",
+        );
+    }
+    if (["ready", "partial"].includes(r.status)) {
       if (!envs[r.target_id]?.verified)
         errors.push(
           label + ": ready case requires a verified target environment",
         );
       if (
-        r.checks.some((c) => !["verified", "not-applicable"].includes(c.status))
+        r.checks.some(
+          (c) =>
+            !["verified", "not-applicable"].includes(c.status) &&
+            !(
+              r.status === "partial" &&
+              c.area === "observation" &&
+              c.status === "blocked"
+            ),
+        )
       )
         errors.push(
           label + ": ready case contains unfinished capability checks",
         );
       if (
-        ["interaction", "observation", "tooling"].some(
-          (area) => checks[area]?.status !== "verified",
-        )
+        (r.status === "partial"
+          ? ["interaction", "tooling"]
+          : ["interaction", "observation", "tooling"]
+        ).some((area) => checks[area]?.status !== "verified")
       )
         errors.push(
           label + ": interaction, observation and tooling must be verified",
         );
-      if (difference(pairRequirements(p, c, r.target_id), resolved).length)
+      if (
+        difference(pairRequirements(p, c, r.target_id), [
+          ...resolved,
+          ...(r.status === "partial"
+            ? deferredRequirements(p, c, r.target_id)
+            : []),
+        ]).length
+      )
         errors.push(
           label + ": ready case has unresolved execution prerequisites",
         );
@@ -405,7 +473,12 @@ export function validateReadiness(p, m) {
     errors.push("discovered requirements must identify their affected cases");
   return errors;
 }
-export function requireReady(p, caseId, targetId) {
+export function requireReady(
+  p,
+  caseId,
+  targetId,
+  { allowPartial = false } = {},
+) {
   if (p?.schema_version !== "1.2")
     throw new ValidationFailure([
       "new execution requires fresh profile 1.2 discovery; legacy profiles are historical only",
@@ -413,7 +486,7 @@ export function requireReady(p, caseId, targetId) {
   const r = p.case_readiness.find(
     (r) => r.case_id === caseId && r.target_id === targetId,
   );
-  if (r?.status !== "ready")
+  if (r?.status !== "ready" && !(allowPartial && r?.status === "partial"))
     throw new ValidationFailure([
       caseId +
         "/" +
@@ -459,4 +532,386 @@ export async function buildProfile(
   };
   await validateProfile(p, m, manifestPath);
   return p;
+}
+
+// Direct control stays with the host. These helpers own the repetitive record mechanics.
+export function verifyFrozenInputs(run, m, manifestPath) {
+  if (run.manifest_sha256 !== fileHash(manifestPath))
+    throw new ValidationFailure(["case baseline changed during execution"]);
+  const inputs = isExternal(m)
+    ? sourceWorkbookPaths(m, manifestPath)
+    : SUITES.map((s) => workbookPath(manifestPath, s));
+  const entries = run.input_files ?? [];
+  if (
+    !sameSet(
+      entries.map((e) => path.resolve(e.path)),
+      inputs.map((p) => path.resolve(p)),
+    ) ||
+    entries.length !== inputs.length
+  )
+    throw new ValidationFailure([
+      "record needs the complete frozen input fingerprint from start-direct-execution",
+    ]);
+  for (const e of entries)
+    if (fileHash(e.path) !== e.sha256)
+      throw new ValidationFailure([
+        "case workbook changed during execution: " + e.path,
+      ]);
+}
+export async function startDirect(manifestPath, profilePath) {
+  const { profile: p, manifest: m } = await validateProfileFile(
+    profilePath,
+    manifestPath,
+  );
+  const base = path.dirname(profilePath),
+    id = "direct-" + uuid(),
+    time = now();
+  const { directInvocations } = await import("./reports.mjs");
+  directInvocations(base);
+  const data = {
+    schema_version: "1.4",
+    run: {
+      run_id: path.basename(base),
+      invocation_id: id,
+      execution_mode: "direct",
+      execution_status: "running",
+      manifest_path: p.manifest_path,
+      manifest_sha256: fileHash(manifestPath),
+      execution_profile_path: path.basename(profilePath),
+      execution_profile_sha256: fileHash(profilePath),
+      case_workbook_sha256: p.case_workbook_sha256,
+      suite: p.suite,
+      targets: p.targets,
+      environments: clone(p.environments),
+      environment: Object.fromEntries(
+        ["name", "kind", "build"].map((k) => [k, p.environments[0][k]]),
+      ),
+      started_at: time,
+      finished_at: time,
+      input_files: (isExternal(m)
+        ? sourceWorkbookPaths(m, manifestPath)
+        : SUITES.map((s) => workbookPath(manifestPath, s))
+      ).map((p) => ({ path: path.resolve(p), sha256: fileHash(p) })),
+    },
+    results: selectedPairs(m, p.suite, p.targets).map(([c, t, a]) => ({
+      case_id: c.id,
+      target_id: t,
+      status:
+        p.case_readiness.find((r) => r.case_id === c.id && r.target_id === t)
+          ?.status === "blocked"
+          ? "blocked"
+          : "not-run",
+      attempts: 0,
+      tool: "",
+      observed: "",
+      assertions: [],
+      evidence: [],
+      blocker:
+        a.feasibility === "manual"
+          ? "manual-only: " + a.reason
+          : p.case_readiness.find(
+              (r) => r.case_id === c.id && r.target_id === t,
+            )?.reason || "本批尚未开始；已核验条件可继续复用，变化时重新核实。",
+    })),
+  };
+  const out = path.join(base, "execution-results." + id + ".json");
+  await validateResults(data, m, manifestPath, base, p);
+  writeJson(out, data);
+  return out;
+}
+export async function recordDirect(
+  resultPath,
+  manifestPath,
+  events,
+  { baseSha256 } = {},
+) {
+  const original = loadJson(resultPath),
+    digest = fileHash(resultPath),
+    base = path.dirname(resultPath);
+  if (baseSha256 && digest !== baseSha256)
+    throw new ValidationFailure(["stale direct record; reread progress"]);
+  if (original.run.execution_status !== "running")
+    throw new ValidationFailure([
+      "finalized invocation is immutable; start a linked attempt",
+    ]);
+  const p = loadJson(path.join(base, "execution-profile.json")),
+    m = loadJson(manifestPath);
+  verifyFrozenInputs(original.run, m, manifestPath);
+  if (
+    original.run.execution_profile_sha256 !==
+    fileHash(path.join(base, "execution-profile.json"))
+  )
+    throw new ValidationFailure(["execution profile changed during execution"]);
+  const d = clone(original),
+    files = new Map();
+  for (const e of Array.isArray(events) ? events : [events]) {
+    const r = d.results.find(
+        (r) => r.case_id === e.case_id && r.target_id === e.target_id,
+      ),
+      c = m.cases.find((c) => c.id === e.case_id);
+    if (!r || !c)
+      throw new ValidationFailure(["event is outside selected case/target"]);
+    if (e.kind === "begin") {
+      if (r.attempts)
+        throw new ValidationFailure([
+          "case already started; append observations or start a separate retry",
+        ]);
+      requireReady(p, c.id, r.target_id, { allowPartial: true });
+      if (c.safety.requires_confirmation && !e.authorization_ref?.trim())
+        throw new ValidationFailure([
+          "begin needs the existing explicit authorization reference",
+        ]);
+      if (!e.tool?.trim())
+        throw new ValidationFailure(["begin needs the actual host tool"]);
+      Object.assign(r, {
+        status: "blocked",
+        blocker: "执行中；检查尚未完成。",
+        attempts: 1,
+        started_at: now(),
+        tool: e.tool,
+        lifecycle: [],
+        direct_execution: {
+          route: c.automation.find((a) => a.target_id === r.target_id)
+            .candidate_route,
+          tools: [e.tool],
+          steps: [],
+          ...(e.authorization_ref
+            ? { authorization_ref: e.authorization_ref }
+            : {}),
+          ...(e.rerun ? { rerun: e.rerun } : {}),
+        },
+        assertions: c.assertions
+          .filter((a) => a.target_ids.includes(r.target_id))
+          .map((a) => ({
+            assertion_id: a.id,
+            description: a.description,
+            expected: a.expected,
+            actual: "",
+            status: "not-evaluated",
+            reason: "尚未检查",
+            evidence_refs: [],
+            observations: [],
+          })),
+      });
+      continue;
+    }
+    if (!r.attempts)
+      throw new ValidationFailure(["record begin before business actions"]);
+    if (e.kind === "note") {
+      r.observed = e.observed ?? r.observed;
+      if (e.blocker) r.blocker = e.blocker;
+      continue;
+    }
+    const id = "EV-" + uuid();
+    if (e.kind === "attachment") {
+      const types = [
+        "screenshot",
+        "accessibility-snapshot",
+        "video",
+        "console",
+        "network",
+        "log",
+        "system-state",
+        "other",
+      ];
+      if (!types.includes(e.type))
+        throw new ValidationFailure([
+          "attachment needs an evidence type; use observe for tool-output",
+        ]);
+      const bytes = fs.readFileSync(path.resolve(e.path)),
+        relative = "evidence/" + id + path.extname(e.path).toLowerCase();
+      files.set(path.join(base, relative), bytes);
+      r.evidence.push({
+        id,
+        type: e.type,
+        path: relative,
+        description: e.description || e.type,
+        sha256: sha256(bytes),
+      });
+      for (const aid of e.assertion_ids ?? []) {
+        const a = r.assertions.find((a) => a.assertion_id === aid);
+        if (!a) throw new ValidationFailure(["unknown attachment assertion"]);
+        a.evidence_refs.push(id);
+      }
+      continue;
+    }
+    if (e.kind !== "observe")
+      throw new ValidationFailure(["unknown direct event kind"]);
+    if (e.lifecycle) {
+      const next = ["environment", "preparation", "cleanup"][
+        r.lifecycle.length
+      ];
+      if (e.lifecycle.phase !== next)
+        throw new ValidationFailure([
+          "lifecycle must record environment, preparation, then cleanup exactly once",
+        ]);
+    }
+    if (e.step || e.steps?.length || e.assertions?.length) {
+      const [environment, preparation] = r.lifecycle;
+      const target = p.environments.find((x) => x.target_id === r.target_id);
+      if (
+        !environment ||
+        !preparation ||
+        r.lifecycle.length !== 2 ||
+        environment.status !== "passed" ||
+        preparation.status !== "passed" ||
+        ["entry", "build"].some((k) => environment[k] !== target[k])
+      )
+        throw new ValidationFailure([
+          "record verified environment and preparation before business observations; cleanup must follow them",
+        ]);
+    }
+    if (
+      !e.tool?.trim() ||
+      !e.subject?.trim() ||
+      !e.location?.trim() ||
+      !e.captured_at ||
+      e.raw === undefined
+    )
+      throw new ValidationFailure([
+        "observe needs tool, subject, location, captured_at and original raw output",
+      ]);
+    if (
+      timestamp(e.captured_at) < timestamp(r.started_at) ||
+      timestamp(e.captured_at) > Date.now()
+    )
+      throw new ValidationFailure(["observation outside actual attempt time"]);
+    if (!r.direct_execution.tools.includes(e.tool))
+      r.direct_execution.tools.push(e.tool);
+    const record = {
+      format: "wewo-qa-ui-observation/1",
+      run_id: d.run.run_id,
+      case_id: r.case_id,
+      target_id: r.target_id,
+      attempt: 1,
+      tool: e.tool,
+      subject: e.subject,
+      location: e.location,
+      captured_at: e.captured_at,
+      raw: e.raw,
+    };
+    const bytes = JSON.stringify(record, null, 2) + "\n",
+      relative = "evidence/" + id + ".json";
+    files.set(path.join(base, relative), bytes);
+    r.evidence.push({
+      id,
+      type: "tool-output",
+      path: relative,
+      description: e.description || e.subject,
+      sha256: sha256(bytes),
+    });
+    for (const step of e.steps ?? (e.step ? [e.step] : [])) {
+      if (!Number.isInteger(step) || step < 1 || step > c.steps.length)
+        throw new ValidationFailure(["unknown reviewed action step"]);
+      let s = r.direct_execution.steps.find((s) => s.step === step);
+      if (!s) {
+        s = { step, evidence_refs: [] };
+        r.direct_execution.steps.push(s);
+      }
+      s.evidence_refs.push(id);
+    }
+    if (e.lifecycle)
+      r.lifecycle.push({
+        ...e.lifecycle,
+        captured_at: e.captured_at,
+        evidence_refs: [id],
+      });
+    for (const check of e.assertions ?? []) {
+      const a = r.assertions.find((a) => a.assertion_id === check.id);
+      if (!a) throw new ValidationFailure(["unknown observation assertion"]);
+      const phase = check.phase ?? "after";
+      if (a.observations.some((o) => o.phase === phase))
+        throw new ValidationFailure([
+          "observation already recorded; do not overwrite; use another attempt",
+        ]);
+      a.observations.push({
+        attempt: 1,
+        phase,
+        evidence_id: id,
+        pointer: check.pointer,
+      });
+      a.evidence_refs.push(id);
+      if (check.judgment) a.judgments = [{ attempt: 1, ...check.judgment }];
+    }
+  }
+  d.run.finished_at = now();
+  // Validate structure before atomically publishing the record and immutable observations.
+  fail(
+    schemaErrors(d, path.join(EXEC_SCHEMA, "execution-results.schema.json")),
+  );
+  files.set(resultPath, JSON.stringify(d, null, 2) + "\n");
+  await publishBatch(
+    files,
+    path.join(base, ".transactions"),
+    {
+      [resultPath]: digest,
+    },
+    { retainJournal: false },
+  );
+  return {
+    path: resultPath,
+    sha256: fileHash(resultPath),
+    recorded_events: (Array.isArray(events) ? events : [events]).length,
+  };
+}
+export async function finishDirect(
+  resultPath,
+  manifestPath,
+  { interrupted = false, reason = "" } = {},
+) {
+  const d = loadJson(resultPath),
+    base = path.dirname(resultPath),
+    digest = fileHash(resultPath);
+  if (d.run.execution_status !== "running")
+    throw new ValidationFailure(["finalized invocation is immutable"]);
+  const { profile: p, manifest: m } = await validateProfileFile(
+    path.join(base, "execution-profile.json"),
+    manifestPath,
+  );
+  if (
+    d.run.execution_profile_sha256 !==
+    fileHash(path.join(base, "execution-profile.json"))
+  )
+    throw new ValidationFailure(["execution profile changed during execution"]);
+  d.run.execution_status = interrupted ? "interrupted" : "completed";
+  d.run.finished_at = now();
+  for (const r of d.results)
+    if (r.attempts) {
+      if (
+        !interrupted ||
+        r.lifecycle?.some(
+          (e) =>
+            e.phase === "cleanup" &&
+            ["passed", "not-required"].includes(e.status),
+        )
+      ) {
+        r.finished_at = d.run.finished_at;
+        r.duration_ms = timestamp(r.finished_at) - timestamp(r.started_at);
+      }
+      const c = m.cases.find((c) => c.id === r.case_id);
+      for (const a of r.assertions) {
+        const planned = c.assertions.find((x) => x.id === a.assertion_id);
+        const ready =
+          a.observations.some((o) => o.phase === "after") &&
+          (!["unchanged", "number-delta"].includes(planned.check.kind) ||
+            a.observations.some((o) => o.phase === "before")) &&
+          (planned.check.kind !== "evidence-review" || a.judgments?.length);
+        if (ready) {
+          a.status = "passed";
+          delete a.reason;
+        } else a.reason = reason || "尚缺本项的完整观察或评判，未计通过。";
+      }
+      if (reason) r.blocker = reason;
+    }
+  const { judge } = await import("./reports.mjs");
+  const judged = judge(d, m, base);
+  // Persist original verdicts without changing observations. Existing validators remain authoritative.
+  await validateResults(judged, m, manifestPath, base, p);
+  await publishBatch(
+    new Map([[resultPath, JSON.stringify(judged, null, 2) + "\n"]]),
+    path.join(base, ".transactions"),
+    { [resultPath]: digest },
+    { retainJournal: false },
+  );
+  return resultPath;
 }

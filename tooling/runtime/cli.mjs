@@ -29,6 +29,8 @@ import {
 } from "./validation.mjs";
 import {
   applyDesign,
+  applyDesignChanges,
+  designCounts,
   validateStructure,
 } from "../../skills/wewo-qa-case-designer/scripts/design.mjs";
 import {
@@ -52,6 +54,9 @@ import {
   validateCaseInputs,
   isExternal,
   sourceWorkbookPaths,
+  startDirect,
+  recordDirect,
+  finishDirect,
 } from "../../skills/wewo-qa-case-executor/scripts/execution.mjs";
 import { execute } from "../../skills/wewo-qa-case-executor/scripts/native.mjs";
 import {
@@ -59,17 +64,20 @@ import {
   aggregate,
   loadSummary,
   renderReport,
+  aggregateTask,
+  loadTaskSummary,
 } from "../../skills/wewo-qa-case-executor/scripts/reports.mjs";
 
 const commands = {
   "apply-design": [
     "design",
     "input=",
+    "changes=",
     "base-sha256=",
     "review-notes=",
     "change-note=",
   ],
-  "inspect-design": ["design?", "schema="],
+  "inspect-design": ["design?", "schema=", "case=", "point="],
   "build-deliverables": ["directory", "stage="],
   "extract-source": ["source", "source-id=", "output=", "excel-cells"],
   "render-clarification-workbook": ["design", "draft"],
@@ -88,6 +96,10 @@ const commands = {
   "render-execution-report": ["results manifest", "output="],
   "run-native-tests": ["manifest profile plan", "environment=", "timeout="],
   "summarize-execution": ["manifest profile", "output="],
+  "start-direct-execution": ["manifest profile"],
+  "record-direct-event": ["results manifest", "input=", "base-sha256="],
+  "finish-direct-execution": ["results manifest", "interrupted", "reason="],
+  "summarize-task": ["manifest profile", "output="],
   "validate-deliverables": ["directory", "draft"],
 };
 const output = (value) =>
@@ -176,15 +188,35 @@ export async function main(argv = process.argv.slice(2)) {
       q = args[1] ? resolved(args[1]) : null;
     const handler = async () => {
       switch (command) {
-        case "apply-design":
-          await applyDesign(p, loadJson(resolved(required(o, "input"))), {
+        case "apply-design": {
+          if (Boolean(o.input) === Boolean(o.changes))
+            throw new ValidationFailure([
+              "choose exactly one of --input or --changes",
+            ]);
+          const options = {
             baseSha256: o["base-sha256"] ?? null,
             reviewNotes: o["review-notes"] ?? null,
             changeNote: o["change-note"] ?? null,
-          });
-          output("WROTE: " + p + "; sha256=" + fileHash(p));
+          };
+          if (o.changes)
+            output(
+              await applyDesignChanges(
+                p,
+                loadJson(resolved(o.changes)),
+                options,
+              ),
+            );
+          else {
+            await applyDesign(p, loadJson(resolved(o.input)), options);
+            output("WROTE: " + p + "; sha256=" + fileHash(p));
+          }
           break;
+        }
         case "inspect-design":
+          if ([o.schema, o.case, o.point].filter(Boolean).length > 1)
+            throw new ValidationFailure([
+              "choose one schema, case or point inspection",
+            ]);
           if (o.schema) {
             const s = loadJson(DESIGN_SCHEMA);
             if (o.schema === "list")
@@ -205,10 +237,53 @@ export async function main(argv = process.argv.slice(2)) {
               throw new ValidationFailure(["supply design.json or --schema"]);
             const d = loadJson(p);
             validateStructure(d);
+            if (o.case || o.point) {
+              const nodes = [];
+              const visit = (n) => {
+                nodes.push(n);
+                (n.children ?? []).forEach(visit);
+              };
+              if (d.tree) visit(d.tree);
+              const item = o.case
+                ? d.cases.find((c) => c.id === o.case)
+                : nodes.find((n) => n.id === o.point);
+              if (!item)
+                throw new ValidationFailure(["unknown case or point ID"]);
+              const ids = new Set();
+              const collect = (n) => {
+                ids.add(n.id);
+                (n.children ?? []).forEach(collect);
+              };
+              if (o.point) collect(item);
+              output({
+                sha256: fileHash(p),
+                item,
+                ...(o.case
+                  ? {
+                      points: nodes.filter((n) =>
+                        item.test_point_refs.includes(n.id),
+                      ),
+                    }
+                  : {
+                      case_ids: d.cases
+                        .filter((c) =>
+                          c.test_point_refs.some((id) => ids.has(id)),
+                        )
+                        .map((c) => c.id),
+                    }),
+              });
+              break;
+            }
             output({
               stage: d.stage,
               project: d.project,
               cases: d.cases.length,
+              counts: designCounts(d),
+              modules: (d.tree?.children ?? []).map((n) => ({
+                id: n.id,
+                title: n.title,
+              })),
+              review: d.review,
               questions: d.questions,
               sha256: fileHash(p),
             });
@@ -398,6 +473,45 @@ export async function main(argv = process.argv.slice(2)) {
             ),
           );
           break;
+        case "start-direct-execution":
+          wrote(await startDirect(p, q));
+          break;
+        case "record-direct-event":
+          output(
+            await recordDirect(p, q, loadJson(resolved(required(o, "input"))), {
+              baseSha256: o["base-sha256"],
+            }),
+          );
+          break;
+        case "finish-direct-execution":
+          wrote(
+            await finishDirect(p, q, {
+              interrupted: !!o.interrupted,
+              reason: o.reason ?? "",
+            }),
+          );
+          break;
+        case "summarize-task": {
+          const out = resolved(required(o, "output"));
+          if (path.basename(out) !== "task-summary.json")
+            throw new ValidationFailure([
+              "task summary must be named task-summary.json",
+            ]);
+          const result = await aggregateTask(p, q);
+          writeJson(out, {
+            ...result.summary,
+            profile_path: path
+              .relative(path.dirname(out), q)
+              .replaceAll("\\", "/"),
+          });
+          output({
+            output: out,
+            progress: result.summary.progress,
+            remaining_pairs: result.summary.next.length,
+            next_sample: result.summary.next.slice(0, 5),
+          });
+          break;
+        }
         case "summarize-execution": {
           const out = o.output
             ? resolved(o.output)
@@ -428,7 +542,9 @@ export async function main(argv = process.argv.slice(2)) {
             ]);
           const incoming = loadJson(p);
           let data;
-          if (incoming.format === "wewo-qa-run-summary/1")
+          if (incoming.format === "wewo-qa-task-summary/1")
+            data = await loadTaskSummary(p, q);
+          else if (incoming.format === "wewo-qa-run-summary/1")
             data = await loadSummary(p, q);
           else {
             data = await validateResultsFile(p, q);
@@ -440,7 +556,7 @@ export async function main(argv = process.argv.slice(2)) {
           writeBytes(
             out,
             await renderReport(data.results, data.manifest, {
-              resultsDir: path.dirname(p),
+              resultsDir: data.resultsDir ?? path.dirname(p),
               reportDir: path.dirname(out),
             }),
           );

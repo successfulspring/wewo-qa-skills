@@ -454,6 +454,35 @@ export function pdfFixture({ image = false } = {}) {
   return Buffer.from(text);
 }
 export async function packageAcceptance({ folder, run, node }) {
+  const designer = path.join(folder, "交付物"),
+    designPath = path.join(designer, ".qa-state/design.json"),
+    originalDesign = loadJson(designPath),
+    changesPath = path.join(designer, ".qa-state/changes.json");
+  writeJson(changesPath, [
+    {
+      op: "update",
+      collection: "cases",
+      id: originalDesign.cases[0].id,
+      value: { title: "Synthetic installed incremental update" },
+    },
+  ]);
+  run("inspect-design", designPath, "--case", originalDesign.cases[0].id);
+  run(
+    "apply-design",
+    designPath,
+    "--changes",
+    changesPath,
+    "--base-sha256",
+    fileHash(designPath),
+    "--review-notes",
+    "Synthetic installed update review; only a title changed",
+  );
+  const updatedDesign = loadJson(designPath),
+    expectedCases = clone(originalDesign.cases);
+  expectedCases[0].title = "Synthetic installed incremental update";
+  assert.deepEqual(updatedDesign.cases, expectedCases);
+  run("build-deliverables", designer, "--stage", "final");
+  run("validate-deliverables", designer);
   const f = await executionSet(path.join(folder, "native-fixture"));
   const plan = await nativePlan(f),
     planPath = path.join(f.root, "plan.json");

@@ -302,7 +302,14 @@ export async function buildDelivery(root, stage = "draft") {
       if (existsFile(path.join(root, n)))
         writeBytes(path.join(staging, n), readBytes(path.join(root, n)));
     const staged = path.join(stagedState, "design.json"),
-      start = performance.now();
+      start = performance.now(),
+      timings = {};
+    let tick = start;
+    const mark = (name) => {
+      const end = performance.now();
+      timings[name] = Math.round(end - tick);
+      tick = end;
+    };
     if (stage !== "clarification") {
       const points = await validateManifestFile(staged, {
         final: stage === "final",
@@ -311,16 +318,22 @@ export async function buildDelivery(root, stage = "draft") {
         final: stage === "final",
         requireTree: true,
       });
+      mark("validate_design_ms");
       writeBytes(
         path.join(staging, "test-points.xmind"),
         await renderXmind(points, "legacy", { draft: stage === "draft" }),
       );
+      mark("render_xmind_ms");
       await renderCaseWorkbooks(staged, { draft: stage === "draft" });
+      mark("render_case_workbooks_ms");
     }
     await renderClarification(staged);
+    mark("render_clarification_ms");
     if (stage === "clarification") await validateClarification(staged);
     else await validateDelivery(staging, { draft: stage === "draft" });
+    mark("readback_validation_ms");
     const risks = await layoutReport(staging);
+    mark("layout_check_ms");
     if (sha256(fs.readFileSync(p)) !== digest)
       throw new ValidationFailure(["baseline changed during delivery: " + p]);
     await publishBatch(
@@ -333,11 +346,13 @@ export async function buildDelivery(root, stage = "draft") {
       path.join(state, "work/transactions"),
       expected,
     );
+    mark("publish_ms");
     const report = {
         stage,
         outputs: names.map((n) => path.join(root, n)),
         layout_review: risks,
         elapsed_ms: Math.round(performance.now() - start),
+        timings,
         metrics: current()?.metrics ?? {},
       },
       reportPath = path.join(state, "work/performance", token + ".json");

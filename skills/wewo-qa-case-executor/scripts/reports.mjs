@@ -8,19 +8,20 @@ import {
   difference,
   byId,
   loadJson,
-  readBytes,
-  writeBytes,
   sha256,
   fileHash,
   existsFile,
   timestamp,
   pyJson,
 } from "../../../tooling/runtime/core.mjs";
-import { ExcelJS, workbookBytes } from "../../../tooling/runtime/office.mjs";
+import {
+  ExcelJS,
+  workbookBytes,
+  wrappedLines,
+} from "../../../tooling/runtime/office.mjs";
 import {
   translator,
   outputLanguage,
-  FEASIBILITY,
 } from "../../wewo-qa-case-designer/scripts/labels.mjs";
 import {
   validateProfileFile,
@@ -146,7 +147,7 @@ export async function aggregate(manifestPath, profilePath) {
       error("result does not identify its actual invocation");
     const digest = fileHash(receiptPath);
     if (!sources.length) started = receipt.started_at;
-    if (timestamp(receipt.finished_at) > timestamp(finished))
+    if (!sources.length || timestamp(receipt.finished_at) > timestamp(finished))
       finished = receipt.finished_at;
     sources.push({
       invocation_id: id,
@@ -194,7 +195,7 @@ export async function aggregate(manifestPath, profilePath) {
     const run = results.run;
     if (!sources.length || timestamp(run.started_at) < timestamp(started))
       started = run.started_at;
-    if (timestamp(run.finished_at) > timestamp(finished))
+    if (!sources.length || timestamp(run.finished_at) > timestamp(finished))
       finished = run.finished_at;
     const digest = fileHash(raw);
     sources.push({
@@ -305,15 +306,17 @@ export async function aggregate(manifestPath, profilePath) {
       r = unexecuted[c.id + "/" + target] ?? {
         case_id: c.id,
         target_id: target,
-        status: auto.feasibility === "manual" ? "not-run" : "blocked",
+        status:
+          auto.feasibility === "manual" || ready.status === "ready"
+            ? "not-run"
+            : "blocked",
         attempts: 0,
         tool: "",
         assertions: [],
         evidence: [],
         blocker:
           (auto.feasibility === "manual" ? "manual-only: " : "") +
-          (ready.reason ||
-            "No recorded execution; required readiness or execution evidence is incomplete."),
+          (ready.reason || "尚未执行；后续按本用例的准备条件继续。"),
       };
     }
     presentation.push(r);
@@ -487,393 +490,501 @@ export function automaticGate(d, m) {
     return "NO_CODE_EXECUTION";
   return "PASSED";
 }
+
+// One business case per row; detailed receipts remain the authoritative evidence.
+export function businessResults(d, m) {
+  const rows = [];
+  for (const c of m.cases.filter((c) =>
+    c.suite_membership.includes(d.run.suite),
+  )) {
+    const targets = c.applicable_targets.filter((t) =>
+      d.run.targets.includes(t),
+    );
+    if (!targets.length) continue;
+    const parts = targets.map((t) =>
+      d.results.find((r) => r.case_id === c.id && r.target_id === t),
+    );
+    const attempted = parts.some((r) => r?.attempts > 0);
+    const checked = parts.some(
+      (r) =>
+        r?.status === "passed" ||
+        r?.assertions.some((a) => a.status !== "not-evaluated"),
+    );
+    const status = parts.some((r) => r?.status === "failed")
+      ? "failed"
+      : parts.some((r) => r?.status === "flaky")
+        ? "flaky"
+        : parts.every((r) => r?.status === "passed")
+          ? "passed"
+          : checked
+            ? "partial"
+            : parts.some((r) => r?.status === "blocked")
+              ? "blocked"
+              : "not-run";
+    rows.push({
+      case: c,
+      parts: parts.filter(Boolean),
+      targets,
+      status,
+      attempted,
+    });
+  }
+  return rows;
+}
 export async function renderReport(
   d,
   m,
   { resultsDir = null, reportDir = null } = {},
 ) {
-  const tr = translator(outputLanguage(m)),
-    run = d.run,
-    cases = byId(m.cases),
+  const en = outputLanguage(m) === "en",
+    t = (zh, english) => (en ? english : zh),
     book = new ExcelJS.Workbook(),
-    counts = {},
-    assertionRows = [],
-    resultRows = [],
-    evidenceRows = [];
-  let plannedAuto = 0,
-    evaluatedAuto = 0,
-    passedAuto = 0;
+    rows = businessResults(d, m),
+    blocked = blockedInputItems(m, d.run.suite, d.run.targets),
+    counts = Object.fromEntries(
+      ["passed", "failed", "flaky", "partial", "blocked", "not-run"].map(
+        (s) => [s, rows.filter((r) => r.status === s).length],
+      ),
+    );
+  counts.blocked += blocked.length;
+  const labels = {
+    passed: t("通过", "Passed"),
+    failed: t("发现问题", "Failed"),
+    flaky: t("结果不稳定", "Inconsistent"),
+    partial: t("部分完成", "Partly checked"),
+    blocked: t("暂不能测", "Blocked"),
+    "not-run": t("未执行", "Not run"),
+  };
+  const displayId = (c) =>
+    m.intake?.items.find((i) => i.case_id === c.id)?.original_id || c.id;
+  const targetName = (id) =>
+    m.project.targets.find((x) => x.id === id)?.name || id;
+  const distinct = (values) => [...new Set(values.filter(Boolean))].join("\n");
   const link = (p) =>
     resultsDir && reportDir
       ? path
           .relative(reportDir, path.resolve(resultsDir, p))
           .replaceAll("\\", "/")
-      : String(p);
-  for (const r of d.results) {
-    counts[r.status] = (counts[r.status] ?? 0) + 1;
-    const c = cases[r.case_id],
-      auto = c.automation.find((a) => a.target_id === r.target_id),
-      actuals = Object.fromEntries(
-        r.assertions.map((a) => [a.assertion_id, a]),
-      );
-    for (const p of c.assertions.filter((a) =>
-      a.target_ids.includes(r.target_id),
-    )) {
-      const a = actuals[p.id] ?? {},
-        status = a.status ?? "not-evaluated";
-      if (auto.feasibility !== "manual") {
-        plannedAuto++;
-        evaluatedAuto += status !== "not-evaluated";
-        passedAuto += status === "passed";
+      : p;
+  const evidenceLink = (parts) => {
+    const evidence = parts.flatMap((r) => r.evidence ?? []);
+    const item = evidence.find((e) => e.type === "screenshot") || evidence[0];
+    const source =
+      item?.path || parts.find((r) => r.execution_source)?.execution_source;
+    return source
+      ? { text: t("查看证据", "View evidence"), hyperlink: link(source) }
+      : "";
+  };
+  const issues = [];
+  for (const row of rows)
+    for (const r of row.parts) {
+      const c = row.case;
+      for (const a of r.assertions.filter((a) => a.status === "failed")) {
+        const planned = c.assertions.find((x) => x.id === a.assertion_id);
+        issues.push([
+          t("产品问题", "Product mismatch"),
+          displayId(c),
+          c.title,
+          c.steps.map((s, i) => i + 1 + ". " + s.action).join("\n"),
+          planned?.expected || a.expected,
+          a.judgments?.findLast((j) => j.status === "failed")?.reason ||
+            r.failure_reason ||
+            r.observed ||
+            a.actual,
+          evidenceLink([
+            {
+              ...r,
+              evidence: r.evidence.filter((e) =>
+                a.evidence_refs.includes(e.id),
+              ),
+            },
+          ]),
+        ]);
       }
-      assertionRows.push([
-        c.id,
-        r.target_id,
-        p.id,
-        p.description,
-        p.observation,
-        p.expected,
-        a.actual ?? "",
-        tr(STATUS_LABELS[status]),
-        (a.evidence_refs ?? []).join("\n"),
-        a.reason ?? r.blocker ?? "",
-        p.check.kind,
-        p.check.timing,
-        pyJson(a.observations ?? []),
-        pyJson(a.judgments ?? []),
-      ]);
+      if (r.status !== "passed" && r.status !== "failed")
+        issues.push([
+          labels[r.status] || labels.partial,
+          displayId(c),
+          c.title,
+          targetName(r.target_id),
+          t("完成该用例的全部检查", "Complete all required checks"),
+          distinct([r.blocker, r.history_note, r.failure_reason]) ||
+            t("尚无完整的执行结果", "No complete execution result yet"),
+          evidenceLink([r]),
+        ]);
+      for (const e of r.lifecycle ?? [])
+        if (e.phase === "cleanup" && e.status === "failed")
+          issues.push([
+            t("数据清理未完成", "Cleanup failed"),
+            displayId(c),
+            c.title,
+            c.safety.cleanup_steps.join("\n"),
+            t("恢复测试数据", "Restore test data"),
+            e.detail,
+            evidenceLink([r]),
+          ]);
     }
-    resultRows.push([
-      c.id,
-      c.title,
-      r.target_id,
-      tr(STATUS_LABELS[r.status]),
-      tr(FEASIBILITY[auto.feasibility]),
-      r.attempts,
-      r.tool,
-      r.observed ?? "",
-      r.failure_reason ?? r.blocker ?? "",
-      r.history_note ?? "",
-    ]);
-    for (const e of r.evidence)
-      evidenceRows.push([
-        c.id,
-        r.target_id,
-        e.id,
-        e.type,
-        e.description,
-        link(e.path),
-        e.sha256,
-      ]);
-  }
-  const blocked = blockedInputItems(m, run.suite, run.targets).flatMap((i) =>
-    run.targets
-      .filter((t) => !i.target_ids?.length || i.target_ids.includes(t))
-      .map((t) => [i, t]),
-  );
-  counts.blocked = (counts.blocked ?? 0) + blocked.length;
-  for (const [i, t] of blocked)
-    resultRows.push([
+  for (const i of blocked)
+    issues.push([
+      labels.blocked,
       i.original_id || i.id,
       i.title,
-      t,
-      tr("阻塞"),
-      tr("待核验"),
-      0,
       "",
+      t("补齐用例信息", "Resolve case input"),
+      i.reason,
+      "",
+    ]);
+  const headers = [
+    t("用例编号", "Case ID"),
+    t("业务场景", "Scenario"),
+    t("结果", "Result"),
+    t("实际情况", "What happened"),
+    t("未完成项或下一步", "Remaining work / next action"),
+    t("证据", "Evidence"),
+  ];
+  const rank = {
+    failed: 0,
+    flaky: 1,
+    partial: 2,
+    passed: 3,
+    blocked: 4,
+    "not-run": 5,
+  };
+  rows.sort(
+    (a, b) =>
+      (a.attempted ? rank[a.status] : 6) - (b.attempted ? rank[b.status] : 6) ||
+      a.case.id.localeCompare(b.case.id),
+  );
+  const values = rows.map((row) => [
+    displayId(row.case),
+    row.case.title,
+    labels[row.status],
+    distinct(
+      row.parts.map(
+        (r) =>
+          targetName(r.target_id) +
+          ": " +
+          (r.observed || labels[r.status] || r.status),
+      ),
+    ),
+    distinct(
+      row.parts.flatMap((r) => [
+        r.failure_reason === r.observed ? "" : r.failure_reason,
+        r.blocker,
+        r.history_note,
+        ...r.assertions
+          .filter((a) => a.status === "not-evaluated")
+          .map((a) => a.reason),
+      ]),
+    ) || "—",
+    evidenceLink(row.parts),
+  ]);
+  for (const i of blocked)
+    values.push([
+      i.original_id || i.id,
+      i.title,
+      labels.blocked,
       "",
       i.reason,
-      i.source_refs.join("\n"),
+      "",
     ]);
+  const tr = translator(outputLanguage(m));
+  const sheet = tr.addTable(
+    book,
+    t("执行结果", "Execution Results"),
+    headers,
+    values,
+    Object.fromEntries(headers.map((h, i) => [h, [22, 32, 14, 50, 48, 14][i]])),
+  );
   const summary = [
-    ["项目", m.project.name],
-    ["执行门禁", automaticGate(d, m)],
-    ["运行编号", run.run_id],
-    ["用例集", run.suite],
-    ["目标", run.targets.join("\n")],
-    ["环境", run.environment.name],
-    ["构建", run.environment.build],
-    ["开始", run.started_at],
-    ["结束", run.finished_at],
-    ["用例基线 SHA256", run.manifest_sha256],
-    ["用例 Excel SHA256", run.case_workbook_sha256],
-    ["执行条件 SHA256", run.execution_profile_sha256],
-  ];
-  if (isExternal(m))
-    summary.push(["覆盖范围", tr("仅针对提供的用例，未证明需求全覆盖。")]);
-  for (const [status, label] of Object.entries(STATUS_LABELS))
-    if (status !== "not-evaluated") summary.push([label, counts[status] ?? 0]);
-  summary.push(
-    ["自动化必检断言数", plannedAuto],
-    ["已检查断言数", evaluatedAuto],
-    ["通过断言数", passedAuto],
+    [m.project.name],
     [
-      "断言检查覆盖率",
-      plannedAuto ? evaluatedAuto + "/" + plannedAuto : tr("不适用"),
+      t("范围", "Scope"),
+      t(
+        { smoke: "冒烟", regression: "回归", full: "全量" }[d.run.suite],
+        d.run.suite,
+      ),
+      t("用例数", "Cases"),
+      rows.length + blocked.length,
+      t("已尝试", "Attempted"),
+      rows.filter((r) => r.attempted).length,
     ],
     [
-      "说明",
-      tr(
-        "人工用例和阻塞项保留在明细；门禁仅反映已选自动化范围，不能证明整个项目无缺陷。",
+      t("通过", "Passed"),
+      counts.passed,
+      t("发现问题", "Failed"),
+      counts.failed,
+      t("部分完成", "Partly checked"),
+      counts.partial,
+    ],
+    [
+      t("暂不能测", "Blocked"),
+      counts.blocked,
+      t("未执行", "Not run"),
+      counts["not-run"],
+      t("结果不稳定", "Inconsistent"),
+      counts.flaky,
+    ],
+    [
+      t("环境与版本", "Environment / build"),
+      distinct(
+        (d.run.environments ?? [d.run.environment]).map(
+          (e) =>
+            (e.name || targetName(e.target_id)) +
+            " / " +
+            (e.build || t("环境尚未核实", "Environment not verified")),
+        ),
       ),
     ],
-  );
-  if (run.notes) summary.push(["执行说明", run.notes]);
-  summary.push(
     [
-      "执行完成情况",
-      d.results.filter((r) => r.attempts > 0).length +
-        "/" +
-        (d.results.length + blocked.length),
+      t("执行时间", "Execution time"),
+      d.run.started_at + " — " + d.run.finished_at,
     ],
     [
-      "人工用例数",
-      d.results.filter(
-        (r) =>
-          cases[r.case_id].automation.find((a) => a.target_id === r.target_id)
-            .feasibility === "manual",
-      ).length,
+      t("说明", "Note"),
+      t(
+        "部分完成不计通过。未开始的用例已折叠，可点左侧 + 展开；详细记录和历史结果见证据目录。",
+        "Partly checked is not passed. Never-started cases are folded; expand the + outline to view them. Detailed records and history remain in the evidence folder.",
+      ),
     ],
-  );
-  tr.addTable(
-    book,
-    "执行汇总",
-    ["项目", "内容"],
-    summary.map(([k, v]) => [tr(k), v]),
-    { 项目: 30, 内容: 100 },
-  );
-  tr.addTable(
-    book,
-    "用例结果",
     [
-      "用例编号",
-      "用例名称",
-      "目标编号",
-      "状态",
-      "自动化评估",
-      "尝试次数",
-      "执行工具",
-      "实际观察",
-      "失败或阻塞原因",
-      "历史说明",
+      t("覆盖范围", "Coverage"),
+      isExternal(m)
+        ? t(
+            "仅针对提供的用例，未证明需求全覆盖。",
+            "Only supplied cases; not proof of complete requirement coverage.",
+          )
+        : t(
+            "按当前确认的用例范围统计；未执行项仍保留在清单中。",
+            "Counts follow the reviewed case scope; never-started cases remain in the inventory.",
+          ),
     ],
-    resultRows,
-    { 用例名称: 40, 实际观察: 60, 失败或阻塞原因: 60 },
-  );
-  if (isExternal(m))
-    tr.addTable(
-      book,
-      "用例来源",
-      ["原始编号", "用例名称", "执行编号", "处理状态", "来源位置", "说明"],
-      m.intake.items.map((i) => [
-        i.original_id ?? "",
-        i.title,
-        i.case_id ?? "",
-        i.disposition,
-        i.source_refs.join("\n"),
-        i.reason,
-      ]),
-      { 来源位置: 65, 说明: 80 },
-    );
-  const impl = [];
-  for (const r of d.results) {
-    if (r.direct_execution) {
-      impl.push([
-        r.case_id,
-        r.target_id,
-        r.direct_execution.tools.join(" / "),
-        r.direct_execution.route,
-        "",
-        "",
-        link(r.execution_source ?? ""),
-        "",
-      ]);
-      continue;
+  ];
+  values.forEach((v, i) => {
+    if (v[5]?.hyperlink) sheet.getCell(i + 2, 6).value = v[5];
+  });
+  sheet.spliceRows(1, 0, ...summary);
+  sheet.mergeCells("A1:F1");
+  for (const row of [5, 6, 7, 8]) sheet.mergeCells(row, 2, row, 6);
+  const headerRow = summary.length + 1;
+  rows.forEach((r, i) => {
+    if (!r.attempted) {
+      const row = sheet.getRow(headerRow + i + 1);
+      row.outlineLevel = 1;
+      row.hidden = true;
     }
-    const n = r.native_test;
-    if (!n) continue;
-    let code = n.asset,
-      report = "";
-    if (resultsDir) {
-      const receipt = loadJson(path.resolve(resultsDir, n.receipt_path)),
-        asset = receipt.assets.find(
-          (a) => a.path.replaceAll("\\", "/") === n.asset.replaceAll("\\", "/"),
-        );
-      if (!asset)
-        error("native test has no archived executable asset: " + n.asset);
-      code = link(asset.evidence_path);
-      const original = receipt.human_report ?? receipt.report;
-      if (original) report = link(original.path);
-    }
-    impl.push([
-      r.case_id,
-      r.target_id,
-      r.tool,
-      n.route,
-      code,
-      n.test_id,
-      link(n.receipt_path),
-      report,
-    ]);
+  });
+  sheet.autoFilter = {
+    from: { row: headerRow, column: 1 },
+    to: { row: sheet.rowCount, column: headers.length },
+  };
+  sheet.views = [{ state: "frozen", ySplit: headerRow }];
+  for (let i = 1; i <= summary.length; i++) {
+    const lines = i >= 5 ? wrappedLines(summary[i - 1][1], 158) : 1;
+    sheet.getRow(i).height = Math.max(24, lines * 16 + 8);
+    sheet.getRow(i).font = { name: "Calibri", size: 11, bold: i === 1 };
+    sheet.getRow(i).alignment = { vertical: "middle", wrapText: true };
   }
-  const hyperlinks = (sheet, columns) => {
-    sheet.eachRow((row, i) => {
-      if (i === 1) return;
-      for (const col of columns) {
-        const c = row.getCell(col);
-        if (c.value) {
-          c.value = { text: String(c.value), hyperlink: String(c.value) };
-          c.font = {
+  const ih = [
+    t("问题类型", "Type"),
+    t("用例编号", "Case ID"),
+    t("业务场景", "Scenario"),
+    t("复现步骤或受阻位置", "Steps / blocked at"),
+    t("应该怎样", "Expected"),
+    t("实际怎样或需要补充什么", "Actual / required action"),
+    t("证据", "Evidence"),
+  ];
+  const grouped = new Map();
+  for (const issue of issues) {
+    // Only identical explanations are grouped. This does not infer a product root cause.
+    if (issue[0] === labels["not-run"]) continue;
+    const key = JSON.stringify(
+      issue[0] === labels.blocked
+        ? [issue[0], issue[3], issue[4], issue[5]]
+        : issue,
+    );
+    if (!grouped.has(key)) grouped.set(key, [...issue]);
+    else {
+      const row = grouped.get(key);
+      row[1] = distinct([row[1], issue[1]]);
+      row[2] = t(
+        "多个用例受同一条件影响；完整清单见执行结果。",
+        "Several cases share this prerequisite; see Execution Results.",
+      );
+    }
+  }
+  const issueRows = [...grouped.values()].map((row) => {
+    const ids = row[1].split("\n");
+    if (ids.length > 4)
+      row[1] =
+        ids.slice(0, 3).join("\n") +
+        t(
+          "\n等 " + ids.length + " 条，完整清单见执行结果",
+          "\n" + ids.length + " cases; see Execution Results for the full list",
+        );
+    return row;
+  });
+  const issueSheet = tr.addTable(
+    book,
+    t("问题清单", "Issues"),
+    ih,
+    issueRows,
+    Object.fromEntries(ih.map((h, i) => [h, [15, 22, 28, 40, 38, 52, 12][i]])),
+  );
+  issueRows.forEach((v, i) => {
+    if (v[6]?.hyperlink) issueSheet.getCell(i + 2, 7).value = v[6];
+  });
+  for (const ws of book.worksheets)
+    ws.eachRow((row) =>
+      row.eachCell((cell) => {
+        if (cell.hyperlink)
+          cell.font = {
             name: "Calibri",
             size: 11,
             color: { argb: "FF0563C1" },
             underline: true,
           };
-        }
-      }
-    });
-  };
-  const implSheet = tr.addTable(
-    book,
-    "自动化实现",
-    [
-      "用例编号",
-      "目标编号",
-      "运行框架",
-      "证据路线",
-      "测试代码快照",
-      "框架测试编号",
-      "执行记录",
-      "框架原生报告",
-    ],
-    impl,
-    { 测试代码快照: 60, 框架测试编号: 65, 执行记录: 65, 框架原生报告: 65 },
-  );
-  hyperlinks(implSheet, [5, 7, 8]);
-  tr.addTable(
-    book,
-    "断言结果",
-    [
-      "用例编号",
-      "目标编号",
-      "断言编号",
-      "检查内容",
-      "观察位置",
-      "预期结果",
-      "实际结果",
-      "状态",
-      "证据编号",
-      "未检查原因",
-      "比较方式",
-      "检查时机",
-      "各次观察引用",
-      "证据评判理由",
-    ],
-    assertionRows,
-    { 预期结果: 50, 实际结果: 50, 未检查原因: 50 },
-  );
-  const evSheet = tr.addTable(
-    book,
-    "证据索引",
-    ["用例编号", "目标编号", "证据编号", "类型", "说明", "文件路径", "SHA256"],
-    evidenceRows,
-    { 说明: 55, 文件路径: 65 },
-  );
-  hyperlinks(evSheet, [6]);
-  tr.addTable(
-    book,
-    "准备与清理",
-    ["用例编号", "目标编号", "阶段", "状态", "说明", "时间"],
-    d.results.flatMap((r) =>
-      (r.lifecycle ?? []).map((e) => [
-        r.case_id,
-        r.target_id,
-        tr(
-          {
-            environment: "环境核验",
-            preparation: "数据准备",
-            cleanup: "数据清理",
-          }[e.phase],
-        ),
-        tr(STATUS_LABELS[e.status] ?? "无需清理"),
-        e.detail,
-        e.captured_at,
-      ]),
-    ),
-    { 说明: 70 },
-  );
-  if (d.history?.length) {
-    const sheet = tr.addTable(
-      book,
-      "执行历史",
-      [
-        "用例编号",
-        "目标编号",
-        "次数",
-        "状态",
-        "重跑类型",
-        "重跑原因",
-        "重置依据",
-        "结果记录",
-      ],
-      d.history.map((r) => [
-        r.case_id,
-        r.target_id,
-        r.attempt,
-        tr(STATUS_LABELS[r.status]),
-        r.kind,
-        r.reason,
-        r.reset_note,
-        link(r.source),
-      ]),
-      { 重跑原因: 60, 重置依据: 55 },
-    );
-    hyperlinks(sheet, [8]);
-  }
-  if (run.environments)
-    tr.addTable(
-      book,
-      "环境与就绪",
-      ["目标编号", "环境", "入口", "构建", "核验依据"],
-      run.environments.map((e) => [
-        e.target_id,
-        e.name,
-        e.entry,
-        e.build,
-        e.evidence,
-      ]),
-      { 核验依据: 80, 入口: 65 },
-    );
-  if (d.readiness?.length)
-    tr.addTable(
-      book,
-      "用例就绪",
-      [
-        "用例编号",
-        "目标编号",
-        "就绪状态",
-        "证据路线",
-        "条件检查",
-        "失败或阻塞原因",
-      ],
-      d.readiness.map((r) => [
-        r.case_id,
-        r.target_id,
-        tr(
-          {
-            pending: "待核验",
-            ready: "已就绪",
-            blocked: "阻塞",
-            manual: "人工执行",
-          }[r.status],
-        ),
-        r.route,
-        r.checks
-          .map((c) => c.area + ": " + c.status + " — " + c.detail)
-          .join("\n"),
-        r.reason,
-      ]),
-      { 条件检查: 90, 失败或阻塞原因: 65 },
+      }),
     );
   return workbookBytes(book);
+}
+
+// Aggregate compatible batches automatically; changed baselines/builds stay separate.
+export async function aggregateTask(manifestPath, profilePath) {
+  const p = loadJson(profilePath),
+    root = path.dirname(path.dirname(profilePath)),
+    views = [],
+    sources = [],
+    separated = [];
+  const compatibleEnvironment = (envs) =>
+    envs.every((old) => {
+      if (!old.verified) return true;
+      const current = p.environments.find((e) => e.target_id === old.target_id);
+      return (
+        current?.verified &&
+        ["kind", "entry", "build"].every((k) => old[k] === current[k])
+      );
+    });
+  for (const entry of fs
+    .readdirSync(root, { withFileTypes: true })
+    .filter((e) => e.isDirectory())
+    .sort((a, b) => a.name.localeCompare(b.name))) {
+    const pp = path.join(root, entry.name, "execution-profile.json");
+    if (!existsFile(pp)) continue;
+    const prior = loadJson(pp);
+    if (
+      prior.manifest_sha256 !== p.manifest_sha256 ||
+      prior.case_workbook_sha256 !== p.case_workbook_sha256 ||
+      prior.suite !== p.suite ||
+      !sameSet(prior.targets, p.targets) ||
+      !compatibleEnvironment(prior.environments ?? [])
+    ) {
+      separated.push({
+        run: entry.name,
+        reason:
+          "Different case baseline, suite, targets or deployed build; not merged.",
+      });
+      continue;
+    }
+    const ownManifest = path.resolve(path.dirname(pp), prior.manifest_path);
+    const result = await aggregate(ownManifest, pp);
+    // Rebase evidence paths once so the task view can link every original batch.
+    const prefix = entry.name + "/";
+    for (const r of result.view.results) {
+      r.evidence.forEach((e) => (e.path = prefix + e.path));
+      if (r.execution_source) r.execution_source = prefix + r.execution_source;
+    }
+    result.view.history.forEach((h) => (h.source = prefix + h.source));
+    sources.push({
+      profile: prefix + "execution-profile.json",
+      profile_sha256: fileHash(pp),
+      summary: result.summary,
+    });
+    views.push(result.view);
+  }
+  if (!views.length) error("no compatible execution batches");
+  views.sort(
+    (a, b) =>
+      timestamp(a.run.finished_at) - timestamp(b.run.finished_at) ||
+      a.run.run_id.localeCompare(b.run.run_id),
+  );
+  const m = loadJson(manifestPath),
+    latest = views.at(-1),
+    history = views.flatMap((v) => v.history),
+    results = [];
+  for (const [c, target] of selectedPairs(m, p.suite, p.targets)) {
+    const all = views.map((v) =>
+      v.results.find((r) => r.case_id === c.id && r.target_id === target),
+    );
+    const attempts = all.filter((r) => r.attempts > 0),
+      r = clone(attempts.at(-1) ?? all.at(-1));
+    if (
+      r.status === "passed" &&
+      attempts.some((a) => ["failed", "flaky"].includes(a.status))
+    ) {
+      r.status = "flaky";
+      r.history_note =
+        "同一版本的此前执行曾失败，本次通过；请核对失败历史，未计为稳定通过。";
+    }
+    r.attempts = attempts.reduce((n, a) => n + a.attempts, 0);
+    results.push(r);
+  }
+  const run = {
+      ...latest.run,
+      run_id: "task",
+      started_at: views
+        .map((v) => v.run.started_at)
+        .sort((a, b) => timestamp(a) - timestamp(b))[0],
+    },
+    view = { run, results, history };
+  const business = businessResults(view, m),
+    inputBlocked = blockedInputItems(m, p.suite, p.targets),
+    progress = {
+      selected: business.length + inputBlocked.length,
+      attempted: business.filter((r) => r.attempted).length,
+      passed: business.filter((r) => r.status === "passed").length,
+      failed: business.filter((r) => r.status === "failed").length,
+      partial: business.filter((r) => r.status === "partial").length,
+      remaining:
+        business.filter((r) =>
+          ["blocked", "not-run", "partial"].includes(r.status),
+        ).length + inputBlocked.length,
+    };
+  const next = results
+    .filter((r) => !["passed", "failed", "flaky"].includes(r.status))
+    .map((r) => ({
+      case_id: r.case_id,
+      target_id: r.target_id,
+      status: r.status,
+      reason: r.blocker ?? "",
+      last_step: r.direct_execution?.steps.at(-1)?.step ?? 0,
+    }));
+  return {
+    summary: {
+      format: "wewo-qa-task-summary/1",
+      run,
+      sources,
+      separated,
+      progress,
+      next,
+    },
+    view,
+    manifest: m,
+    resultsDir: root,
+  };
+}
+export async function loadTaskSummary(summaryPath, manifestPath) {
+  const stored = loadJson(summaryPath),
+    profilePath = path.resolve(path.dirname(summaryPath), stored.profile_path);
+  const result = await aggregateTask(manifestPath, profilePath);
+  const { profile_path, ...original } = stored;
+  if (!equal(original, result.summary))
+    error(
+      "task summary is stale or modified; regenerate all compatible batches",
+    );
+  return {
+    results: result.view,
+    manifest: result.manifest,
+    resultsDir: result.resultsDir,
+  };
 }

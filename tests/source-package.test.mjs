@@ -7,6 +7,7 @@ import { PNG } from "pngjs";
 import { temp, fixture, pdfFixture } from "./helpers.mjs";
 import {
   ROOT,
+  VERSION,
   writeBytes,
   fileHash,
   loadJson,
@@ -351,7 +352,7 @@ test("package validates exact inventory, hashes, missing dependencies and unsafe
   const root = temp(t),
     archive = path.join(root, "plugin.zip");
   await buildPackage(archive);
-  assert.equal((await validateArchive(archive)).runtime_version, "0.5.1");
+  assert.equal((await validateArchive(archive)).runtime_version, VERSION);
   for (const mutate of [
     (z) => z.file("node_modules/unexpected.js", "bad"),
     (z) => z.remove("bin/pdf.worker.mjs"),

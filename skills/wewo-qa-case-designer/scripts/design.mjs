@@ -174,6 +174,22 @@ export function normalize(design) {
     tree(d.tree, true);
     const leaves = byId([...walk(d.tree)].filter((n) => !n.children.length));
     for (const c of d.cases) {
+      for (const a of c.assertions) {
+        const points = a.test_point_refs.map((id) => leaves[id]);
+        // This text already has to equal the authored leaf. Do not infer a
+        // comparator, timing, evidence surface or any business expectation.
+        if (
+          a.expected === undefined &&
+          a.status !== "pending" &&
+          points.length &&
+          points.every(
+            (n) =>
+              n?.verification?.expected !== undefined &&
+              n.verification.expected === points[0].verification.expected,
+          )
+        )
+          a.expected = points[0].verification.expected;
+      }
       const refs = unique(c.assertions.flatMap((a) => a.test_point_refs));
       if (!sameSet(c.test_point_refs ?? [], refs)) c.test_point_refs = refs;
       const sources = unique(
@@ -183,6 +199,258 @@ export function normalize(design) {
     }
   }
   return d;
+}
+
+export function designCounts(d) {
+  const nodes = d.tree ? [...walk(d.tree)] : [];
+  return {
+    cases: d.cases.length,
+    assertions: d.cases.reduce((n, c) => n + c.assertions.length, 0),
+    test_points: nodes.filter((n) => !n.children.length).length,
+    suites: Object.fromEntries(
+      SUITES.map((s) => [
+        s,
+        d.cases.filter((c) => c.suite_membership.includes(s)).length,
+      ]),
+    ),
+    open_review_findings: (d.review.findings ?? []).filter(
+      (f) => f.status === "open",
+    ).length,
+  };
+}
+
+// ID-based edits preserve omitted objects. The merged design goes through the
+// same full validation, edit protection, revision check and atomic publication.
+export function mergeDesignChanges(original, changes) {
+  const reject = (s) => {
+    throw new ValidationFailure([s]);
+  };
+  if (!Array.isArray(changes) || !changes.length)
+    reject(
+      "changes must be a non-empty array; inspect-design --schema design_change",
+    );
+  const schema = loadJson(DESIGN_SCHEMA).$defs.design_change,
+    d = clone(original),
+    reasons = [];
+  const edits = [];
+  for (const edit of changes) {
+    fail(schemaErrors(edit, schema));
+    if (edit.values) {
+      if (
+        edit.op !== "add" ||
+        edit.collection !== "cases" ||
+        edit.value ||
+        Object.keys(edit).some(
+          (k) => !["op", "collection", "values", "defaults"].includes(k),
+        )
+      )
+        reject("batch values/defaults are only supported for adding cases");
+      const shared = edit.defaults ?? {};
+      if (
+        Object.keys(shared).some(
+          (k) =>
+            ![
+              "priority",
+              "risk",
+              "suite_membership",
+              "suite_rationale",
+              "applicable_targets",
+              "runtime_requirement_refs",
+              "preconditions",
+              "test_data",
+              "automation",
+              "safety",
+              "scope_review",
+            ].includes(k),
+        )
+      )
+        reject(
+          "case defaults cannot supply identity, actions, assertions or source/point references",
+        );
+      for (const value of edit.values)
+        edits.push({
+          op: "add",
+          collection: "cases",
+          value: { ...clone(shared), ...clone(value) },
+        });
+    } else edits.push(edit);
+  }
+  for (const edit of edits) {
+    const {
+      op,
+      collection,
+      id,
+      value,
+      parent_id: parentId,
+      case_id: caseId,
+    } = edit;
+    const allowed = [
+      "op",
+      "collection",
+      ...(op === "add" ? ["value"] : ["id"]),
+      ...(op === "update" ? ["value"] : []),
+      ...(op === "remove" ? ["reason"] : []),
+      ...(collection === "tree" && ["add", "move"].includes(op)
+        ? ["parent_id"]
+        : []),
+      ...(collection === "assertions" ? ["case_id"] : []),
+    ];
+    if (collection === "design") {
+      if (
+        op !== "update" ||
+        Object.keys(edit).some(
+          (k) => !["op", "collection", "value"].includes(k),
+        )
+      )
+        reject("design accepts update with value only");
+      if (
+        !value ||
+        Object.keys(value).some(
+          (k) => !["stage", "project", "confirmation", "review"].includes(k),
+        )
+      )
+        reject("design update accepts stage/project/confirmation/review only");
+      for (const key of ["project", "confirmation", "review"])
+        if (
+          Object.hasOwn(value, key) &&
+          (value[key] === null ||
+            typeof value[key] !== "object" ||
+            Array.isArray(value[key]))
+        )
+          reject("design " + key + " update must be an object");
+      for (const [key, v] of Object.entries(value))
+        d[key] = key === "stage" ? v : { ...d[key], ...v };
+      continue;
+    }
+    if (Object.keys(edit).some((k) => !allowed.includes(k)))
+      reject("unexpected change field for " + collection + "/" + op);
+    if (op === "move" && collection !== "tree")
+      reject("move is only supported for tree nodes");
+    let list, item, parent;
+    if (collection === "tree") {
+      const nodes = d.tree ? [...walk(d.tree)] : [];
+      item = nodes.find((n) => n.id === id);
+      parent = nodes.find((n) => n.children?.some((c) => c.id === id));
+      list = parent?.children;
+      if (op === "add" || op === "move") {
+        const destination = nodes.find((n) => n.id === parentId);
+        if (!d.tree && op === "add" && !parentId && value?.id === "TP-ROOT") {
+          d.tree = clone(value);
+          continue;
+        }
+        if (!destination) reject("unknown tree parent: " + parentId);
+        if (op === "move") {
+          if (
+            !item ||
+            !parent ||
+            [...walk(item)].some((n) => n.id === parentId)
+          )
+            reject(
+              "tree move requires an existing non-root node and non-descendant parent",
+            );
+          parent.children.splice(parent.children.indexOf(item), 1);
+          (destination.children ??= []).push(item);
+          continue;
+        }
+        list = destination.children ??= [];
+        if (
+          [...walk(value ?? {})].some((n) =>
+            nodes.some((old) => old.id === n.id),
+          )
+        )
+          reject("tree add contains an existing ID");
+      }
+      if (op === "update" && Object.hasOwn(value ?? {}, "children"))
+        reject("update tree nodes by ID; children cannot be replaced");
+      if (op === "remove" && (!parent || item?.children?.length))
+        reject(
+          "remove tree descendants explicitly before removing a non-root group",
+        );
+    } else {
+      list =
+        collection === "assertions"
+          ? d.cases.find((c) => c.id === caseId)?.assertions
+          : d[collection];
+      if (!Array.isArray(list))
+        reject("unknown change collection/case: " + collection + "/" + caseId);
+      item = list.find((x) => x.id === id);
+      if (
+        collection === "cases" &&
+        op === "update" &&
+        Object.hasOwn(value ?? {}, "assertions")
+      )
+        reject(
+          "update assertions by case_id and assertion ID; do not replace their array",
+        );
+    }
+    if (op === "add") {
+      if (!value?.id || list.some((x) => x.id === value.id))
+        reject("add requires a new stable ID");
+      list.push(clone(value));
+    } else {
+      if (!item) reject("unknown " + collection + " ID: " + id);
+      if (op === "remove") {
+        if (!edit.reason?.trim()) reject("removal requires a business reason");
+        list.splice(list.indexOf(item), 1);
+        reasons.push(
+          collection +
+            "/" +
+            (caseId ? caseId + "/" : "") +
+            id +
+            ": " +
+            edit.reason,
+        );
+      } else if (op === "update") {
+        if (!value || Object.hasOwn(value, "id"))
+          reject("update value must omit the stable ID");
+        for (const [key, v] of Object.entries(value))
+          Object.defineProperty(item, key, {
+            value: clone(v),
+            enumerable: true,
+            writable: true,
+            configurable: true,
+          });
+      }
+    }
+  }
+  return { candidate: normalize(d), changeNote: reasons.join("\n") };
+}
+
+export async function applyDesignChanges(p, changes, options = {}) {
+  return operation(async () => {
+    const before = loadJson(p),
+      digest = fileHash(p);
+    if (digest !== options.baseSha256)
+      throw new ValidationFailure([
+        "stale design revision; reread before applying",
+      ]);
+    validateManifest(before, { final: false });
+    const { candidate, changeNote } = mergeDesignChanges(before, changes);
+    // A changed final baseline is a draft until an actual review is provided.
+    if (
+      !options.reviewNotes &&
+      candidate.stage === "final" &&
+      !equal(candidate, before) &&
+      !changes.some(
+        (e) => e.collection === "design" && e.value?.stage === "final",
+      )
+    )
+      candidate.stage = "draft";
+    const start = performance.now();
+    const design = await applyDesign(p, candidate, {
+      ...options,
+      changeNote:
+        [changeNote, options.changeNote].filter(Boolean).join("\n") || null,
+    });
+    return {
+      path: p,
+      sha256: fileHash(p),
+      before: designCounts(before),
+      after: designCounts(design),
+      stage: design.stage,
+      elapsed_ms: Math.round(performance.now() - start),
+    };
+  });
 }
 export async function protectEdits(p, candidate) {
   for (const suite of SUITES) {
@@ -270,8 +538,21 @@ export async function applyDesign(
       return original;
     }
     candidate.generated_at = now();
+    if (
+      candidate.stage !== "clarification" &&
+      !candidate.confirmation?.business_summary?.trim()
+    )
+      throw new ValidationFailure([
+        "present and confirm the plain-language business understanding before authoring cases; preserve it in confirmation.business_summary",
+      ]);
     validateManifest(candidate, { final: candidate.stage === "final" });
     if (original) {
+      for (const finding of original.review.findings ?? [])
+        if (!(candidate.review.findings ?? []).some((f) => f.id === finding.id))
+          throw new ValidationFailure([
+            finding.id +
+              ": retain review findings; resolve completed work explicitly",
+          ]);
       const qs = byId(candidate.questions);
       for (const old of original.questions)
         if (
@@ -281,14 +562,32 @@ export async function applyDesign(
           throw new ValidationFailure([
             old.id + ": retain question and actual reply history",
           ]);
-      if (
-        original.cases.some(
-          (c) => !candidate.cases.some((n) => n.id === c.id),
-        ) &&
-        !changeNote?.trim()
-      )
+      const oldPoints = original.tree
+          ? [...walk(original.tree)].map((n) => n.id)
+          : [],
+        newPoints = new Set(
+          candidate.tree ? [...walk(candidate.tree)].map((n) => n.id) : [],
+        ),
+        retired =
+          oldPoints.some((id) => !newPoints.has(id)) ||
+          original.cases.some((c) => {
+            const next = candidate.cases.find((n) => n.id === c.id);
+            return (
+              !next ||
+              c.assertions.some(
+                (a) => !next.assertions.some((b) => b.id === a.id),
+              ) ||
+              c.suite_membership.some(
+                (s) => !next.suite_membership.includes(s),
+              ) ||
+              c.applicable_targets.some(
+                (t) => !next.applicable_targets.includes(t),
+              )
+            );
+          });
+      if (retired && !changeNote?.trim())
         throw new ValidationFailure([
-          "retiring cases requires a change note; the prior design is retained automatically",
+          "retiring cases, assertions, tree nodes, targets or suite membership requires a change note; the prior design is retained automatically",
         ]);
       await protectEdits(p, candidate);
     }

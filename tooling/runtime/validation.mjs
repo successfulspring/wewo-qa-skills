@@ -33,6 +33,8 @@ import {
   selectedPairs,
   pairRequirements,
   requireReady,
+  deferredRequirements,
+  verifyFrozenInputs,
 } from "../../skills/wewo-qa-case-executor/scripts/execution.mjs";
 import {
   checkErrors,
@@ -161,6 +163,20 @@ export function validateManifest(
             " must be referenced by an automation target",
         );
     }
+    for (const a of c.assertions)
+      for (const id of a.runtime_requirement_refs ?? []) {
+        const n = requirements[id];
+        if (
+          !n ||
+          (n.scope === "target" &&
+            a.target_ids.some((t) => !n.target_ids.includes(t)))
+        )
+          errors.push(
+            label +
+              ": unknown or inapplicable assertion runtime requirement " +
+              id,
+          );
+      }
     if (leaves)
       for (const id of c.test_point_refs)
         if (!leaves[id])
@@ -278,7 +294,12 @@ export function validateManifest(
       if (
         a.feasibility === "conditional" &&
         !c.runtime_requirement_refs.length &&
-        !a.runtime_requirement_refs.length
+        !a.runtime_requirement_refs.length &&
+        !c.assertions.some(
+          (check) =>
+            check.target_ids.includes(a.target_id) &&
+            check.runtime_requirement_refs?.length,
+        )
       )
         errors.push(
           label +
@@ -306,6 +327,7 @@ export function validateManifest(
     m.cases.flatMap((c) => [
       ...c.runtime_requirement_refs,
       ...c.automation.flatMap((a) => a.runtime_requirement_refs),
+      ...c.assertions.flatMap((a) => a.runtime_requirement_refs ?? []),
     ]),
   ))
     errors.push(
@@ -453,6 +475,13 @@ export async function validateResults(
   );
   fail(errors);
   const run = data.run;
+  if (run.input_files) {
+    try {
+      verifyFrozenInputs(run, m, manifestPath);
+    } catch (e) {
+      errors.push(e.message);
+    }
+  }
   if (run.manifest_sha256 !== fileHash(manifestPath))
     errors.push("run.manifest_sha256 does not match the supplied manifest");
   try {
@@ -527,8 +556,12 @@ export async function validateResults(
     if (!c || !auto) continue;
     const add = (s) => errors.push(label + ": " + s);
     if (profile && ["passed", "failed", "flaky"].includes(status)) {
+      const allowed =
+        r.direct_execution && status !== "passed"
+          ? deferredRequirements(profile, c, r.target_id)
+          : [];
       const unresolved = pairRequirements(profile, c, r.target_id).filter(
-        (id) => statuses[id] !== "resolved",
+        (id) => statuses[id] !== "resolved" && !allowed.includes(id),
       );
       if (unresolved.length)
         add(
@@ -558,7 +591,18 @@ export async function validateResults(
       try {
         if (run.execution_mode !== "direct" || data.schema_version !== "1.4")
           throw Error("direct execution requires a current direct invocation");
-        requireReady(profile, r.case_id, r.target_id);
+        const ready = requireReady(profile, r.case_id, r.target_id, {
+          allowPartial: true,
+        });
+        for (const a of ready.deferred_assertions ?? []) {
+          if (
+            r.assertions.find((x) => x.assertion_id === a.assertion_id)
+              ?.status !== "not-evaluated"
+          )
+            throw Error(
+              "deferred check cannot be evaluated without verified prerequisites",
+            );
+        }
         const issues = directExecutionIssues(r, c, run, base);
         if (status === "passed" && issues.length)
           throw Error(issues.join("; "));
@@ -645,8 +689,8 @@ export async function validateResults(
       if (a.status === "not-evaluated") {
         if (!a.reason) aa("unevaluated assertion requires reason");
       } else {
-        if (!a.actual.trim())
-          aa("evaluated assertion requires actual observation");
+        // Empty/whitespace UI values are real observations too. The linked
+        // original value and comparison below establish presence and equality.
         const types = a.evidence_refs
           .filter((id) => evidence[id])
           .map((id) => evidence[id].type);

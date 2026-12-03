@@ -27,6 +27,9 @@ import {
 import { validateManifest } from "../tooling/runtime/validation.mjs";
 import {
   applyDesign,
+  applyDesignChanges,
+  mergeDesignChanges,
+  designCounts,
   normalize,
 } from "../skills/wewo-qa-case-designer/scripts/design.mjs";
 import {
@@ -242,6 +245,378 @@ test("apply uses compare-and-swap, keeps history and does not duplicate no-op re
   );
   assert.equal(loadJson(p).cases[0].title, "Reviewed revision");
 });
+test("incremental updates retain omitted coverage, invalidate review and reject stale changes", async (t) => {
+  const root = temp(t),
+    p = path.join(root, ".qa-state/design.json");
+  await applyDesign(p, fixture(), { reviewNotes: "Synthetic baseline review" });
+  const before = loadJson(p),
+    digest = fileHash(p);
+  const changes = [
+    {
+      op: "update",
+      collection: "cases",
+      id: before.cases[0].id,
+      value: { title: "A clearer business title" },
+    },
+  ];
+  const result = await applyDesignChanges(p, changes, { baseSha256: digest });
+  const after = loadJson(p);
+  assert.equal(after.stage, "draft");
+  assert.equal(after.review.status, "pending");
+  assert.deepEqual(after.cases.slice(1), before.cases.slice(1));
+  assert.deepEqual(after.cases[0].assertions, before.cases[0].assertions);
+  assert.deepEqual(after.tree, before.tree);
+  assert.deepEqual(after.questions, before.questions);
+  assert.deepEqual(after.sources, before.sources);
+  assert.deepEqual(result.before, result.after);
+  assert.ok(
+    fs.existsSync(path.join(root, ".qa-state/history", digest + ".json")),
+  );
+  await assert.rejects(
+    applyDesignChanges(p, changes, { baseSha256: digest }),
+    /stale/,
+  );
+});
+
+test("incremental changes cannot silently replace child collections or remove covered content", async (t) => {
+  const root = temp(t),
+    p = path.join(root, ".qa-state/design.json");
+  await applyDesign(p, fixture(), { reviewNotes: "Synthetic review" });
+  const d = loadJson(p),
+    digest = fileHash(p);
+  const invalid = [
+    {
+      op: "update",
+      collection: "cases",
+      id: d.cases[0].id,
+      value: { assertions: [] },
+    },
+    {
+      op: "update",
+      collection: "tree",
+      id: "TP-LOGIN",
+      value: { children: [] },
+    },
+    { op: "remove", collection: "cases", id: d.cases[0].id },
+    {
+      op: "remove",
+      collection: "cases",
+      id: d.cases[0].id,
+      reason: "Intentional removal but its points remain uncovered",
+    },
+    {
+      op: "remove",
+      collection: "tree",
+      id: "TP-LOGIN",
+      reason: "Cannot implicitly drop descendants",
+    },
+    {
+      op: "move",
+      collection: "tree",
+      id: "TP-LOGIN",
+      parent_id: "TP-LOGIN-SUCCESS",
+    },
+    {
+      op: "update",
+      collection: "cases",
+      id: "QA-MISSING",
+      value: { title: "Unknown" },
+    },
+    {
+      op: "update",
+      collection: "cases",
+      id: d.cases[0].id,
+      value: { suite_membership: ["full"] },
+    },
+    {
+      op: "update",
+      collection: "cases",
+      id: d.cases[0].id,
+      value: JSON.parse('{"__proto__":{"title":"bad"}}'),
+    },
+  ];
+  for (const edit of invalid) {
+    await assert.rejects(applyDesignChanges(p, [edit], { baseSha256: digest }));
+    assert.equal(fileHash(p), digest);
+  }
+});
+
+test("incremental additions and explicit removals preserve all suites and authored XMind branches", async (t) => {
+  const root = temp(t),
+    p = path.join(root, ".qa-state/design.json");
+  await applyDesign(p, fixture(), { reviewNotes: "Synthetic review" });
+  const d = loadJson(p),
+    extra = clone(d.cases[0]);
+  extra.id = "QA-LOGIN-ALTERNATE-001";
+  extra.title = "Synthetic second supported login entry";
+  extra.assertions.forEach((a, i) => {
+    const prior = a.id;
+    a.id = "AS-ALTERNATE-" + i;
+    extra.steps.forEach((s) => {
+      s.assertion_refs = s.assertion_refs.map((id) =>
+        id === prior ? a.id : id,
+      );
+    });
+    delete a.expected;
+  });
+  await applyDesignChanges(
+    p,
+    [{ op: "add", collection: "cases", value: extra }],
+    { baseSha256: fileHash(p) },
+  );
+  assert.equal(loadJson(p).cases.length, d.cases.length + 1);
+  await applyDesignChanges(
+    p,
+    [
+      {
+        op: "remove",
+        collection: "cases",
+        id: extra.id,
+        reason:
+          "Synthetic owner confirmed this alternate entry is outside the agreed release",
+      },
+    ],
+    { baseSha256: fileHash(p) },
+  );
+  const finalChanges = [
+    { op: "update", collection: "design", value: { stage: "final" } },
+  ];
+  await applyDesignChanges(p, finalChanges, {
+    baseSha256: fileHash(p),
+    reviewNotes:
+      "Rechecked original scope and suite selections after removing only the synthetic alternate entry",
+  });
+  assert.deepEqual(loadJson(p).cases, d.cases);
+  await buildDelivery(root, "final");
+  await validateDelivery(root);
+  assert.deepEqual(
+    (await readCaseWorkbook(path.join(root, "test-cases.full.xlsx"))).edited
+      .cases,
+    d.cases,
+  );
+  assert.deepEqual(designCounts(loadJson(p)), designCounts(d));
+});
+
+test("shared expectation changes require all affected assertions and preserve human edits", async (t) => {
+  const root = temp(t),
+    p = path.join(root, ".qa-state/design.json");
+  await applyDesign(p, fixture(), { reviewNotes: "Synthetic review" });
+  const d = loadJson(p),
+    leaf = d.tree.children[0].children[0];
+  const treeChange = {
+    op: "update",
+    collection: "tree",
+    id: leaf.id,
+    value: {
+      verification: { ...leaf.verification, expected: "New confirmed home" },
+    },
+  };
+  await assert.rejects(
+    applyDesignChanges(p, [treeChange], { baseSha256: fileHash(p) }),
+    /expectation differs/,
+  );
+  await applyDesignChanges(
+    p,
+    [
+      treeChange,
+      {
+        op: "update",
+        collection: "assertions",
+        case_id: d.cases[0].id,
+        id: d.cases[0].assertions[0].id,
+        value: {
+          expected: "New confirmed home",
+          check: {
+            ...d.cases[0].assertions[0].check,
+            expected_value: "New confirmed home",
+          },
+        },
+      },
+    ],
+    { baseSha256: fileHash(p) },
+  );
+  await buildDelivery(root, "draft");
+  const bookPath = path.join(root, "test-cases.full.xlsx"),
+    b = await loadExcel(bookPath);
+  b.getWorksheet("测试用例").getCell("C2").value = "Human revised title";
+  writeBytes(bookPath, await workbookBytes(b));
+  const digest = fileHash(p);
+  await assert.rejects(
+    applyDesignChanges(
+      p,
+      [
+        {
+          op: "update",
+          collection: "cases",
+          id: d.cases[1].id,
+          value: { title: "Unrelated title change" },
+        },
+      ],
+      { baseSha256: digest },
+    ),
+    /unreviewed edits/,
+  );
+  assert.equal(fileHash(p), digest);
+  assert.equal(
+    (await loadExcel(bookPath)).getWorksheet("测试用例").getCell("C2").value,
+    "Human revised title",
+  );
+});
+
+test("unfinished module findings survive incremental edits and prevent premature finalization", async (t) => {
+  const root = temp(t),
+    p = path.join(root, ".qa-state/design.json"),
+    d = fixture();
+  d.stage = "draft";
+  d.review = {
+    status: "pending",
+    findings: [
+      {
+        id: "REV-REMAINING",
+        category: "coverage",
+        scope_refs: ["SRC-001"],
+        description: "Remaining cross-module review is not complete",
+        status: "open",
+      },
+    ],
+  };
+  await applyDesign(p, d);
+  await applyDesignChanges(
+    p,
+    [
+      {
+        op: "update",
+        collection: "cases",
+        id: d.cases[0].id,
+        value: { title: "Partial module update" },
+      },
+    ],
+    { baseSha256: fileHash(p) },
+  );
+  assert.deepEqual(loadJson(p).review.findings, d.review.findings);
+  for (const review of [undefined, { findings: [] }]) {
+    const value = { stage: "final", ...(review ? { review } : {}) };
+    await assert.rejects(
+      applyDesignChanges(p, [{ op: "update", collection: "design", value }], {
+        baseSha256: fileHash(p),
+        reviewNotes: "Cannot claim complete while remaining work is open",
+      }),
+    );
+  }
+  const resolved = {
+    ...d.review.findings[0],
+    status: "resolved",
+    resolution: "Synthetic cross-module comparison completed",
+  };
+  await applyDesignChanges(
+    p,
+    [
+      {
+        op: "update",
+        collection: "design",
+        value: { stage: "final", review: { findings: [resolved] } },
+      },
+    ],
+    {
+      baseSha256: fileHash(p),
+      reviewNotes: "Synthetic complete coverage review",
+    },
+  );
+  assert.equal(loadJson(p).stage, "final");
+});
+
+test("batch authoring expands explicit shared conditions without inventing scenarios or weakening checks", async (t) => {
+  const d = normalize(fixture()),
+    base = clone(d),
+    shared = Object.fromEntries(
+      [
+        "priority",
+        "risk",
+        "runtime_requirement_refs",
+        "preconditions",
+        "test_data",
+        "automation",
+        "safety",
+        "scope_review",
+        "suite_membership",
+        "suite_rationale",
+        "applicable_targets",
+      ].map((k) => [k, d.cases[0][k]]),
+    );
+  base.cases = [];
+  const values = d.cases.map((c) => {
+    const n = clone(c);
+    for (const [k, v] of Object.entries(shared))
+      if (JSON.stringify(n[k]) === JSON.stringify(v)) delete n[k];
+    delete n.source_refs;
+    delete n.test_point_refs;
+    n.assertions.forEach((a) => {
+      delete a.expected;
+    });
+    return n;
+  });
+  const changes = [
+    { op: "add", collection: "cases", defaults: shared, values },
+  ];
+  const { candidate } = mergeDesignChanges(base, changes);
+  validateManifest(candidate);
+  assert.deepEqual(candidate, d);
+  const root = temp(t),
+    p = path.join(root, ".qa-state/design.json"),
+    initial = fixture();
+  initial.stage = "clarification";
+  initial.cases = [];
+  initial.runtime_requirements = [];
+  delete initial.tree;
+  await applyDesign(p, initial);
+  await applyDesignChanges(
+    p,
+    [
+      { op: "update", collection: "design", value: { stage: "draft" } },
+      ...d.runtime_requirements.map((value) => ({
+        op: "add",
+        collection: "runtime_requirements",
+        value,
+      })),
+      { op: "add", collection: "tree", value: d.tree },
+      ...changes,
+    ],
+    { baseSha256: fileHash(p) },
+  );
+  assert.deepEqual(loadJson(p).cases, d.cases);
+  assert.throws(
+    () =>
+      mergeDesignChanges(base, [
+        { ...changes[0], defaults: { ...shared, steps: d.cases[0].steps } },
+      ]),
+    /defaults/,
+  );
+  const bad = clone(changes);
+  delete bad[0].values[0].assertions[0].check;
+  assert.throws(() =>
+    validateManifest(mergeDesignChanges(base, bad).candidate),
+  );
+});
+
+test("full replacements cannot retire assertion coverage without an explicit change reason", async (t) => {
+  const root = temp(t),
+    p = path.join(root, ".qa-state/design.json");
+  await applyDesign(p, fixture(), { reviewNotes: "Synthetic review" });
+  const d = loadJson(p),
+    originalHash = fileHash(p);
+  d.cases[0].assertions.splice(1, 1);
+  d.cases[0].steps[0].assertion_refs.splice(1, 1);
+  d.tree.children[0].children.splice(1, 1);
+  await assert.rejects(
+    applyDesign(p, d, {
+      baseSha256: originalHash,
+      reviewNotes: "Review does not imply removal authorization",
+    }),
+    /change note/,
+  );
+  assert.equal(fileHash(p), originalHash);
+});
+
 test("five-file delivery retains the authored tree in legacy and Zen XMind", async (t) => {
   const root = temp(t),
     p = path.join(root, ".qa-state/design.json"),
@@ -249,6 +624,8 @@ test("five-file delivery retains the authored tree in legacy and Zen XMind", asy
   writeJson(p, d);
   const report = await buildDelivery(root, "final");
   assert.equal(report.outputs.length, 5);
+  assert.ok(report.timings.readback_validation_ms >= 0);
+  assert.ok(report.timings.render_case_workbooks_ms >= 0);
   await validateDelivery(root);
   for (const format of ["legacy", "zen"]) {
     const zip = await readZip(await renderXmind(d, format)),
@@ -503,3 +880,25 @@ for (const language of ["zh-CN", "en"])
       assert.equal(baseline.questions[q.id].status, "open");
     },
   );
+
+test("new authoring requires the business explanation, historical reading does not invent confirmation", async (t) => {
+  const root = temp(t),
+    d = fixture();
+  delete d.confirmation.business_summary;
+  validateManifest(d);
+  await assert.rejects(
+    applyDesign(path.join(root, "design.json"), d, {
+      reviewNotes: "Reviewed synthetic input",
+    }),
+    /business understanding/,
+  );
+  d.confirmation.business_summary =
+    "Shown to user: valid login opens member home; rejected input retains the login state.";
+  await applyDesign(path.join(root, "design.json"), d, {
+    reviewNotes: "Reviewed synthetic input",
+  });
+  assert.equal(
+    loadJson(path.join(root, "design.json")).confirmation.business_summary,
+    d.confirmation.business_summary,
+  );
+});

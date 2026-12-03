@@ -2,7 +2,7 @@
   "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
   "name": "wewo-qa-skills",
   "displayName": "Wewo QA Skills",
-  "version": "0.5.1",
+  "version": "0.5.5",
   "description": "Clarify requirements and design tester-facing cases, or execute human Excel and Designer cases with suitable direct tools or reusable scripts and report evidence.",
   "author": {
     "name": "Wewo",

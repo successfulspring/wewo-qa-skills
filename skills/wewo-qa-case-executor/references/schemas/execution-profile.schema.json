@@ -130,7 +130,8 @@
               "pending",
               "ready",
               "blocked",
-              "manual"
+              "manual",
+              "partial"
             ]
           },
           "route": {
@@ -181,6 +182,28 @@
           },
           "reason": {
             "type": "string"
+          },
+          "deferred_assertions": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "assertion_id",
+                "reason"
+              ],
+              "properties": {
+                "assertion_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
           }
         },
         "required": [

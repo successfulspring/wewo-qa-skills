@@ -33,7 +33,10 @@ export const BIN_FILES = [
   "pdf-assets.zip",
   "THIRD_PARTY_LICENSES.txt",
 ];
-export function runtimeErrors(root, { source = false } = {}) {
+export function runtimeErrors(
+  root,
+  { source = false, expectedVersion = VERSION } = {},
+) {
   const errors = [];
   let record;
   try {
@@ -41,7 +44,11 @@ export function runtimeErrors(root, { source = false } = {}) {
   } catch (e) {
     return [e.message];
   }
-  if (record.format !== "wewo-qa-node-runtime/1" || record.version !== VERSION)
+  if (
+    record.format !== "wewo-qa-node-runtime/1" ||
+    record.version !== expectedVersion ||
+    !/^\d+\.\d+\.\d+$/u.test(record.version)
+  )
     errors.push("runtime version/format mismatch");
   if (record.node !== ">=22.13.0")
     errors.push("unsupported Node runtime declaration");

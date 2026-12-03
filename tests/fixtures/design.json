@@ -697,7 +697,8 @@
     "scope": "[SYNTHETIC] 仅验证有效登录的首页及昵称、第五次失败后的锁定提示和不进入首页、空密码的提示与不建立会话。此为维护夹具，并非完整登录需求。",
     "text": "[SYNTHETIC] 确认上述有限的观测夹具范围。",
     "evidence_ref": "synthetic://confirm/1",
-    "recorded_at": "2026-09-04T09:55:00+08:00"
+    "recorded_at": "2026-09-04T09:55:00+08:00",
+    "business_summary": "[SYNTHETIC] 有效登录进入首页并显示昵称；第五次失败触发锁定且不进入首页；空密码显示提示且不建立会话。"
   },
   "stage": "final"
 }

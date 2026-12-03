@@ -346,8 +346,30 @@ export async function renderCaseWorkbook(
     ],
     { 项目: 24, 说明: 110 },
   );
-  for (const s of ["设计依据", "设计复查", "运行条件"])
+  for (const s of [
+    "设计依据",
+    "设计复查",
+    "运行条件",
+    "必检断言",
+    "自动化评估",
+  ])
     book.getWorksheet(tr(s)).state = "hidden";
+  const readableColumns = new Set([
+    "用例编号",
+    "模块路径",
+    "用例名称",
+    "优先级",
+    "前置条件",
+    "测试数据",
+    "操作步骤",
+    "步骤预期",
+    "清理步骤",
+    "设计状态",
+  ]);
+  CASE_HEADERS.forEach((h, i) => {
+    book.getWorksheet(tr("测试用例")).getColumn(i + 1).hidden =
+      !readableColumns.has(h);
+  });
   if (draft)
     for (const sheet of book.worksheets)
       if (sheet.state === "visible")
@@ -559,6 +581,8 @@ export async function readCaseWorkbook(p) {
           required_evidence: list(row["所需证据"]),
         },
         old = oldCases[id]?.assertions.find((x) => x.id === a.id) ?? {};
+      if (old.runtime_requirement_refs)
+        a.runtime_requirement_refs = clone(old.runtime_requirement_refs);
       if (
         old.id &&
         (row["关联问题"] !== lines(old.question_refs ?? []) ||

@@ -9,7 +9,7 @@ import { parseTree } from "jsonc-parser";
 import Decimal from "decimal.js";
 
 export { fs, path };
-export const VERSION = "0.5.1";
+export const VERSION = "0.5.3";
 export const SUITES = ["smoke", "regression", "full"];
 export const ROOT =
   globalThis.__WEWO_PLUGIN_ROOT__ ??
@@ -292,7 +292,12 @@ export function timestamp(v) {
     throw new ValidationFailure(["invalid timestamp: " + v]);
   return time;
 }
-export async function publishBatch(files, journalRoot, expected = null) {
+export async function publishBatch(
+  files,
+  journalRoot,
+  expected = null,
+  { retainJournal = true } = {},
+) {
   files = new Map(
     [...files].map(([p, b]) => [path.resolve(p), Buffer.from(b)]),
   );
@@ -348,6 +353,18 @@ export async function publishBatch(files, journalRoot, expected = null) {
   }
   record.status = "complete";
   writeJson(metadata, record);
+  if (!retainJournal) {
+    const checked = safePath(journalRoot, journal);
+    if (
+      !checked ||
+      checked !== resolveReal(journal) ||
+      !path.basename(checked).startsWith("batch-")
+    )
+      throw new ValidationFailure([
+        "completed journal path is outside transaction workspace",
+      ]);
+    fs.rmSync(checked, { recursive: true, force: true });
+  }
   return journal;
 }
 export function reviewErrors(review, { final = false } = {}) {

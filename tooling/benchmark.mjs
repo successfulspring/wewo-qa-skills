@@ -57,8 +57,22 @@ export function benchmarkDesign({
   output = outputDirectory(output, [...Object.values(repositories), artifacts]);
   const identities = {};
   for (const [kind, repo] of Object.entries(repositories)) {
-    const errors = runtimeErrors(repo);
+    const identity = loadJson(path.join(repo, "bin/runtime.json")),
+      errors = runtimeErrors(repo, {
+        source: true,
+        expectedVersion: identity.version,
+      });
     if (errors.length) fail(kind + ": " + errors.join("; "));
+    const launch = spawnSync(
+      process.execPath,
+      [path.join(repo, "bin/wewo-qa.mjs"), "--version"],
+      { encoding: "utf8", windowsHide: true, timeout: 10000 },
+    );
+    if (
+      launch.status !== 0 ||
+      launch.stdout.trim() !== "wewo-qa " + identity.version
+    )
+      fail(kind + ": bundled command does not match recorded version");
     const dest = path.join(output, "implementations", kind);
     for (const n of BIN_FILES)
       copy(path.join(repo, "bin", n), path.join(dest, "bin", n));
@@ -104,6 +118,7 @@ export function benchmarkDesign({
         kind,
         seconds: (performance.now() - tick) / 1000,
         baselines_unchanged: true,
+        artifact_timings: JSON.parse(result.stdout).timings ?? null,
       });
       writeJson(path.join(output, "results.json"), results);
     }
@@ -120,6 +135,19 @@ export function benchmarkDesign({
     measurement: "fixed-input bundled Node tools",
     not_measured: "LLM reasoning, coverage, tokens or product acceptance",
     repeat,
+    scope: (() => {
+      const d = loadJson(path.join(artifacts, ".qa-state/design.json"));
+      return {
+        cases: d.cases.length,
+        assertions: d.cases.reduce((n, c) => n + c.assertions.length, 0),
+        suites: Object.fromEntries(
+          ["full", "regression", "smoke"].map((s) => [
+            s,
+            d.cases.filter((c) => c.suite_membership.includes(s)).length,
+          ]),
+        ),
+      };
+    })(),
     implementations: identities,
     median_seconds: medians,
     reduction_percent: 100 * (1 - medians.candidate / medians.baseline),
