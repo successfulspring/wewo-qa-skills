@@ -471,7 +471,9 @@ test("incremental updates retain omitted coverage, invalidate review and reject 
       value: { title: "A clearer business title" },
     },
   ];
-  const result = await applyDesignChanges(p, changes[0], { baseSha256: digest });
+  const result = await applyDesignChanges(p, changes[0], {
+    baseSha256: digest,
+  });
   const after = loadJson(p);
   assert.equal(after.stage, "draft");
   assert.equal(after.review.status, "pending");
@@ -1113,4 +1115,84 @@ test("new authoring requires the business explanation, historical reading does n
     loadJson(path.join(root, "design.json")).confirmation.business_summary,
     d.confirmation.business_summary,
   );
+});
+
+test("inline business outcomes preserve the canonical design and reject ambiguous ownership", async (t) => {
+  const d = businessFixture(),
+    before = normalize(d),
+    c = d.cases[0];
+  const oldAssertions = c.assertions;
+  c.assertions = [];
+  for (const step of c.steps) {
+    step.checks = step.assertion_refs.map((id) => {
+      const a = oldAssertions.find((x) => x.id === id);
+      return {
+        point: a.test_point_refs[0],
+        observation: a.observation,
+        targets: a.target_ids,
+      };
+    });
+    delete step.assertion_refs;
+  }
+  const check = c.steps[0].checks[0];
+  function detach(n) {
+    const i = (n.children ?? []).findIndex((x) => x.id === check.point);
+    if (i >= 0)
+      return { parent: n, leaf: n.children.splice(i, 1)[0], index: i };
+    for (const child of n.children ?? []) {
+      const found = detach(child);
+      if (found) return found;
+    }
+  }
+  const { parent, leaf } = detach(d.tree);
+  const { id, children, ...definition } = leaf;
+  check.define = { parent_id: parent.id, ...definition };
+  const after = normalize(d);
+  const flatten = (n) => [n, ...(n.children ?? []).flatMap(flatten)];
+  const outcomes = (x) =>
+    flatten(x.tree)
+      .filter((n) => !n.children.length)
+      .sort((a, b) => a.id.localeCompare(b.id));
+  assert.deepEqual(outcomes(after), outcomes(before));
+  assert.deepEqual(
+    after.cases.map((x) => x.suite_membership),
+    before.cases.map((x) => x.suite_membership),
+  );
+  assert.deepEqual(
+    after.cases[0].assertions.map((a) => [
+      a.expected,
+      a.observation,
+      a.target_ids,
+    ]),
+    before.cases[0].assertions.map((a) => [
+      a.expected,
+      a.observation,
+      a.target_ids,
+    ]),
+  );
+  assert.deepEqual(normalize(after), after);
+  validateManifest(after);
+  const root = temp(t);
+  const stored = await applyDesign(
+    path.join(root, ".qa-state/design.json"),
+    d,
+    { reviewNotes: "Compared authored outcomes, scope and suites." },
+  );
+  await buildDelivery(root, "final");
+  for (const suite of SUITES)
+    assert.deepEqual(
+      (await readCaseWorkbook(path.join(root, "test-cases." + suite + ".xlsx")))
+        .edited,
+      stored,
+    );
+  assert.ok(check.define, "author input must not be mutated");
+  const duplicate = clone(d);
+  duplicate.tree.children.push(leaf);
+  assert.throws(() => normalize(duplicate), /new ID/);
+  const missing = clone(d);
+  missing.cases[0].steps[0].checks[0].define.parent_id = "TP-MISSING";
+  assert.throws(() => normalize(missing), /existing business group/);
+  const invented = clone(d);
+  invented.cases[0].steps[0].checks[0].define.trace_refs = ["SRC-001#made-up"];
+  assert.throws(() => validateManifest(normalize(invented)));
 });

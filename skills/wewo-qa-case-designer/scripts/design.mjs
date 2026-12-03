@@ -162,6 +162,40 @@ export function normalize(design) {
   ])
     d[key] ??= [];
   d.review ??= { status: "pending" };
+  // First authoring may place an explicit leaf beside its observing step.
+  // This is a lossless notation, never business inference or an update route.
+  if (d.schema_version === "3.1" && d.tree) {
+    const nodes = byId([...walk(d.tree)]);
+    for (const c of d.cases)
+      for (const step of c.steps ?? [])
+        for (const check of step.checks ?? []) {
+          if (!Object.hasOwn(check, "define")) continue;
+          const definition = check.define;
+          if (
+            !definition ||
+            typeof definition !== "object" ||
+            Array.isArray(definition)
+          )
+            throw new ValidationFailure(["inline point requires a definition"]);
+          const { parent_id, ...leaf } = definition;
+          if (
+            nodes[check.point] ||
+            !nodes[parent_id] ||
+            Object.hasOwn(leaf, "id") ||
+            Object.hasOwn(leaf, "children") ||
+            nodes[parent_id].verification ||
+            nodes[parent_id].kind === "oracle" ||
+            nodes[parent_id].status === "pending"
+          )
+            throw new ValidationFailure([
+              "inline point requires a new ID and an existing business group",
+            ]);
+          const node = { ...leaf, id: check.point, children: [] };
+          (nodes[parent_id].children ??= []).push(node);
+          nodes[check.point] = node;
+          delete check.define;
+        }
+  }
   function tree(n, root = false) {
     n.children ??= [];
     n.kind ??= root ? "root" : n.children.length ? "feature" : "oracle";
