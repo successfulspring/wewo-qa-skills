@@ -6,6 +6,8 @@ Execution accepts final Designer baselines or reviewed mappings of supplied huma
 
 For Designer input, keep the final design and all three editable workbook checks unchanged; reconcile human edits through Designer. Do not relabel a draft or an unreconciled generated workbook as human Excel to bypass its review.
 
+Designer 3.1 final means reviewed business cases; execution metadata may still be absent. Inspect the actual environment, then add the selected cases' automation assessment and each result's check/required_evidence/runtime requirements using `apply-design --changes <request> --base-sha256 <hash> --execution-only --change-note <actual preparation conclusion>`. This constrained mode preserves the business review and rejects changes to steps, data, expected results, targets, scope, suites and tree. Do not pass review-notes. Import/reconcile any human workbook edits first; rebuild changed views once before creating the run profile. Preserve the reviewed observation location and timing. Choose deterministic comparisons for exact values/membership/state, and evidence-review only for actual visual/semantic judgments. Declare evidence per assertion and actual target, never a guessed case-wide union. Missing preparation remains pending, not manual, ready or a partial-readiness shortcut. A prepared independent case can continue. Business changes return to Designer; historical 3.0 and human Excel contracts remain strict.
+
 For human Excel, the model reads and interprets the actual sheets, headers, merged cells, multi-row/multi-line steps, comments, hidden sheets, formulas and visual content. Reuse [source reading](../../wewo-qa-case-designer/references/source-intake.md) without invoking a new design workflow. Column-name heuristics do not establish meaning. Read-only extraction uses the existing tool:
 
 ```text
@@ -31,6 +33,8 @@ Use the same profile, direct/native execution, judging and reporting commands be
 ## Inputs and discovery
 
 Accept the case input, environment entry point and requested suite/targets. Infer unambiguous supplied scope; ask only when the choice materially changes execution. Validate the appropriate original input and reviewed execution baseline before using them.
+
+Each case-target is a complete run. For an integrated journey, verify all participating interfaces/frontends and their deployment identities within that environment, retaining the actual entries/builds in its identity and evidence. Perform the business action once and observe each consumer at its specified location/time. Targets are not assertion ownership labels: splitting a cross-system action into separate partial target runs can duplicate the mutation and lose the end-to-end result.
 
 Inspect reachability, login entry, deployed version evidence, authorized interface documentation and available browser/device/runtime tools. Product code is not an input requirement. Observe first; do not create or delete business data until its case prerequisites and existing authorization are understood.
 

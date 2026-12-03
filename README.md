@@ -1,6 +1,6 @@
 # Wewo QA Skills
 
-面向 Windows 测试电脑的 Codex / Claude Code 插件，当前版本 **0.5.5**。
+面向 Windows 测试电脑的 Codex / Claude Code 插件，当前版本 **0.5.6**。
 
 | Skill | 职责 |
 | --- | --- |
@@ -34,7 +34,7 @@ qa-automation/<artifact-id>/         # 有脚本复用需求时才创建
 
 测试人员可填写澄清表答复，或修改用例表允许编辑的内容。AI 先回读、处理冲突并复审，再更新同一设计和全部视图。新的需求或开发材料同样进入这份设计；开发的“已实现／未实现”描述不自动改变业务预期。草稿不能进入执行，已确认的未知结果和已知未完成工作解决后再交接。完整说明见 [Designer](skills/wewo-qa-case-designer/SKILL.md) 和 [Executor](skills/wewo-qa-case-executor/SKILL.md)。
 
-旧 1.x／2.x 目录必须先完整保留，用匹配旧工具回读人工修改，再在新目录迁移到 3.0，保留有效编号、业务预期、真实确认和答复。不能直接改版本号。历史执行记录保留在原目录；具体见[数据与迁移规则](skills/wewo-qa-case-designer/references/artifact-contract.md)。
+新设计使用 3.1：先完成可读、可复现的业务用例，执行时再准备工具路线、比较器和证据；准备不足不能执行或判为通过。正常交付复用内置导出回读，不再默认打开 XMind／Excel 做桌面检查。已有 3.0 仍可使用；旧 1.x／2.x 目录先完整保留，用匹配旧工具回读人工修改，再迁移有效编号、业务预期和真实答复，不能只改版本号。历史执行记录保留在原目录；具体见[数据与迁移规则](skills/wewo-qa-case-designer/references/artifact-contract.md)。
 
 人工 Excel 可以直接交给执行 Skill：模型读取实际表格并整理执行记录，保留原始编号、单元格原文、步骤和每项预期，不要求用户重做 Designer、XMind 或三份用例表。缺失预期保留为阻塞，排除业务交人工，其他就绪用例继续；报告明确仅覆盖提供的用例。原有 Designer 产物及修改校验继续保留。
 

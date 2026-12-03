@@ -606,7 +606,12 @@ export async function readCaseWorkbook(p) {
         });
         if (!("expected" in old) && row["预期结果"] === pendingText(old, tr))
           delete a.expected;
-      } else {
+      } else if (
+        original.schema_version !== "3.1" ||
+        ["比较方式", "比较值类型", "比较值", "检查时机", "判定标准"].some(
+          (k) => row[k],
+        )
+      ) {
         a.check = {
           kind: decode(row["比较方式"], comparisons, a.id),
           timing: row["检查时机"],
@@ -614,8 +619,8 @@ export async function readCaseWorkbook(p) {
         };
         if (row["判定标准"] || "criteria" in (old.check ?? {}))
           a.check.criteria = row["判定标准"];
-        if ("status" in old) a.status = old.status;
       }
+      if ("status" in old) a.status = old.status;
       c.assertions.push(a);
       for (const s of list(row["步骤序号"])) {
         if (!/^[+-]?\d+$/u.test(s))
@@ -735,7 +740,9 @@ export async function validateCaseWorkbook(
   manifestPath,
   { draft = false } = {},
 ) {
-  const manifest = await validateManifestFile(manifestPath, { final: !draft }),
+  const manifest = await validateManifestFile(manifestPath, {
+      final: !draft,
+    }),
     data = await readCaseWorkbook(p);
   if (data.digest !== fileHash(manifestPath) || !equal(data.original, manifest))
     error(
@@ -914,7 +921,13 @@ export async function renderClarificationBytes(d) {
       "需求澄清",
       HEADERS,
       rows,
-      { 编号: 12, 需要你确认的问题: 52, 你的答复: 36, 状态: 16, 确认结果: 40 },
+      {
+        编号: 12,
+        需要你确认的问题: 52,
+        你的答复: 36,
+        状态: 16,
+        确认结果: 40,
+      },
       {},
       { headerRow: 2 },
     );

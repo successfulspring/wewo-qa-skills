@@ -18,7 +18,10 @@
   ],
   "properties": {
     "schema_version": {
-      "const": "3.0"
+      "enum": [
+        "3.0",
+        "3.1"
+      ]
     },
     "generated_at": {
       "type": "string",
@@ -879,7 +882,7 @@
         },
         "automation": {
           "type": "array",
-          "minItems": 1,
+          "minItems": 0,
           "items": {
             "$ref": "#/$defs/automation"
           }
@@ -1028,7 +1031,7 @@
               "tool-output"
             ]
           },
-          "minItems": 1,
+          "minItems": 0,
           "uniqueItems": true
         },
         "check": {
@@ -1117,8 +1120,7 @@
           },
           "else": {
             "required": [
-              "expected",
-              "check"
+              "expected"
             ],
             "not": {
               "required": [
@@ -1603,6 +1605,61 @@
           "required": [
             "tree"
           ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "schema_version": {
+            "const": "3.0"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "cases": {
+            "items": {
+              "type": "object",
+              "properties": {
+                "automation": {
+                  "type": "array",
+                  "minItems": 1
+                },
+                "assertions": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "required_evidence": {
+                        "type": "array",
+                        "minItems": 1
+                      }
+                    },
+                    "allOf": [
+                      {
+                        "if": {
+                          "properties": {
+                            "status": {
+                              "const": "pending"
+                            }
+                          },
+                          "required": [
+                            "status"
+                          ]
+                        },
+                        "else": {
+                          "required": [
+                            "check"
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
         }
       }
     }

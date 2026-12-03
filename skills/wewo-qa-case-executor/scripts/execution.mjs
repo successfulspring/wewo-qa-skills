@@ -64,7 +64,14 @@ export function inputSchema() {
     path.join(EXEC_SCHEMA, "execution-profile.schema.json"),
   ).$defs.case_intake;
   for (const n of ["test_case", "assertion"])
-    schema.$defs[n].properties.test_point_refs = { type: "array", maxItems: 0 };
+    schema.$defs[n].properties.test_point_refs = {
+      type: "array",
+      maxItems: 0,
+    };
+  // Human Excel intake retains its reviewed execution contract.
+  schema.$defs.test_case.properties.automation.minItems = 1;
+  schema.$defs.assertion.properties.required_evidence.minItems = 1;
+  schema.$defs.assertion.allOf[0].else.required = ["expected", "check"];
   return schema;
 }
 export function validateInputStructure(m) {
@@ -252,13 +259,41 @@ export const blockedInputItems = (m, suite, targets) =>
       (!i.suite_membership?.length || i.suite_membership.includes(suite)) &&
       (!i.target_ids?.length || i.target_ids.some((t) => targets.includes(t))),
   );
+const assessment = (c, t, language = "zh-CN") =>
+  c.automation.find((a) => a.target_id === t) ?? {
+    feasibility: "unprepared",
+    candidate_route: "none",
+    runtime_requirement_refs: [],
+    reason:
+      language === "en"
+        ? "Business cases are reviewed; execution methods and evidence are not prepared yet."
+        : "业务用例已明确，执行方式和证据尚未准备。",
+  };
+export function preparationErrors(c, target) {
+  const label = c.id + "/" + target,
+    errors = [];
+  if (assessment(c, target).feasibility === "unprepared")
+    errors.push(
+      label +
+        ": execution preparation requires an authored automation assessment",
+    );
+  for (const a of c.assertions.filter((x) => x.target_ids.includes(target)))
+    if (!a.check || !a.required_evidence.length)
+      errors.push(
+        label +
+          "/" +
+          a.id +
+          ": execution preparation requires a comparator and evidence; deferred assertions must retain their acceptance contract",
+      );
+  return errors;
+}
 export function selectedPairs(m, suite, targets) {
   return m.cases
     .filter((c) => c.suite_membership.includes(suite))
     .flatMap((c) =>
       c.applicable_targets
         .filter((t) => targets.includes(t))
-        .map((t) => [c, t, c.automation.find((a) => a.target_id === t)]),
+        .map((t) => [c, t, assessment(c, t, m.project.output_language)]),
     );
 }
 export const AREAS = [
@@ -281,7 +316,7 @@ export const draftReadiness = (m, s, t) =>
 export const runtimeIds = (c, t) =>
   unique([
     ...c.runtime_requirement_refs,
-    ...c.automation.find((a) => a.target_id === t).runtime_requirement_refs,
+    ...assessment(c, t).runtime_requirement_refs,
     ...c.assertions
       .filter((a) => a.target_ids.includes(t))
       .flatMap((a) => a.runtime_requirement_refs ?? []),
@@ -295,7 +330,7 @@ export function deferredRequirements(p, c, t) {
   );
   const common = [
     ...c.runtime_requirement_refs,
-    ...c.automation.find((a) => a.target_id === t).runtime_requirement_refs,
+    ...assessment(c, t).runtime_requirement_refs,
     ...c.assertions
       .filter((a) => a.target_ids.includes(t) && !ids.has(a.id))
       .flatMap((a) => a.runtime_requirement_refs ?? []),
@@ -321,7 +356,10 @@ export const pairRequirements = (p, c, t) =>
       .flatMap((r) => r.runtime_requirement_refs),
   ]);
 export function validateReadiness(p, m) {
-  if (p.schema_version === "1.1") return [];
+  if (p.schema_version === "1.1")
+    return m.schema_version === "3.1"
+      ? ["design 3.1 requires execution profile 1.2 preparation"]
+      : [];
   const errors = [],
     envs = Object.fromEntries(p.environments.map((e) => [e.target_id, e]));
   if (
@@ -378,6 +416,9 @@ export function validateReadiness(p, m) {
         label +
           ": readiness cannot silently change the design automation assessment",
       );
+    if (["ready", "partial"].includes(r.status)) {
+      errors.push(...preparationErrors(c, r.target_id));
+    }
     const checks = Object.fromEntries(r.checks.map((c) => [c.area, c]));
     if (
       r.checks.length !== Object.keys(checks).length ||

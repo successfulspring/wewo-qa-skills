@@ -22,6 +22,48 @@ import {
 } from "../skills/wewo-qa-case-executor/scripts/execution.mjs";
 export const fixture = () =>
   loadJson(path.join(ROOT, "tests/fixtures/design.json"));
+export function businessFixture() {
+  const d = fixture();
+  d.schema_version = "3.1";
+  d.runtime_requirements = [];
+  for (const c of d.cases) {
+    c.automation = [];
+    c.runtime_requirement_refs = [];
+    for (const a of c.assertions) {
+      delete a.check;
+      delete a.runtime_requirement_refs;
+      a.required_evidence = [];
+    }
+  }
+  return d;
+}
+export function preparationChanges(prepared) {
+  return [
+    ...prepared.runtime_requirements.map((value) => ({
+      op: "add",
+      collection: "runtime_requirements",
+      value,
+    })),
+    ...prepared.cases.flatMap((c) => [
+      {
+        op: "update",
+        collection: "cases",
+        id: c.id,
+        value: {
+          automation: c.automation,
+          runtime_requirement_refs: c.runtime_requirement_refs,
+        },
+      },
+      ...c.assertions.map((a) => ({
+        op: "update",
+        collection: "assertions",
+        case_id: c.id,
+        id: a.id,
+        value: { check: a.check, required_evidence: a.required_evidence },
+      })),
+    ]),
+  ];
+}
 export function temp(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "wewo-node-test-"));
   t?.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -458,14 +500,12 @@ export async function packageAcceptance({ folder, run, node }) {
     designPath = path.join(designer, ".qa-state/design.json"),
     originalDesign = loadJson(designPath),
     changesPath = path.join(designer, ".qa-state/changes.json");
-  writeJson(changesPath, [
-    {
-      op: "update",
-      collection: "cases",
-      id: originalDesign.cases[0].id,
-      value: { title: "Synthetic installed incremental update" },
-    },
-  ]);
+  writeJson(changesPath, {
+    op: "update",
+    collection: "cases",
+    id: originalDesign.cases[0].id,
+    value: { title: "Synthetic installed incremental update" },
+  });
   run("inspect-design", designPath, "--case", originalDesign.cases[0].id);
   run(
     "apply-design",
@@ -483,7 +523,74 @@ export async function packageAcceptance({ folder, run, node }) {
   assert.deepEqual(updatedDesign.cases, expectedCases);
   run("build-deliverables", designer, "--stage", "final");
   run("validate-deliverables", designer);
-  const f = await executionSet(path.join(folder, "native-fixture"));
+  const nativeRoot = path.join(folder, "native-fixture"),
+    manifestPath = path.join(nativeRoot, ".qa-state/design.json"),
+    request = path.join(nativeRoot, ".qa-state/preparation.json"),
+    base = path.join(nativeRoot, "runs/synthetic-run"),
+    profilePath = path.join(base, "execution-profile.json"),
+    pendingProfilePath = path.join(
+      nativeRoot,
+      "discovery/execution-profile.json",
+    ),
+    business = businessFixture(),
+    prepared = fixture();
+  writeJson(manifestPath, business);
+  run("build-deliverables", nativeRoot, "--stage", "final");
+  run(
+    "prepare-execution-profile",
+    manifestPath,
+    "--suite",
+    "smoke",
+    "--target",
+    "web-chrome",
+    "--output",
+    pendingProfilePath,
+  );
+  assert.ok(
+    loadJson(pendingProfilePath).case_readiness.every(
+      (r) => r.status === "pending",
+    ),
+  );
+  for (const c of prepared.cases) {
+    for (const a of c.assertions) a.required_evidence = ["tool-output"];
+    for (const a of c.automation)
+      if (a.feasibility !== "manual") a.required_evidence = ["tool-output"];
+  }
+  writeJson(request, preparationChanges(prepared));
+  run(
+    "apply-design",
+    manifestPath,
+    "--changes",
+    request,
+    "--base-sha256",
+    fileHash(manifestPath),
+    "--execution-only",
+    "--change-note",
+    "Synthetic installed preparation preserves reviewed business.",
+  );
+  const manifest = loadJson(manifestPath);
+  assert.deepEqual(manifest.review, business.review);
+  run("build-deliverables", nativeRoot, "--stage", "final");
+  run(
+    "prepare-execution-profile",
+    manifestPath,
+    "--suite",
+    "smoke",
+    "--target",
+    "web-chrome",
+    "--output",
+    profilePath,
+  );
+  const profile = readyProfile(loadJson(profilePath), manifest);
+  writeJson(profilePath, profile);
+  const f = {
+    root: nativeRoot,
+    manifestPath,
+    manifest,
+    base,
+    profilePath,
+    profile,
+  };
   const plan = await nativePlan(f),
     planPath = path.join(f.root, "plan.json");
   if (node) plan.argv[0] = node;

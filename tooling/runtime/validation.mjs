@@ -35,6 +35,7 @@ import {
   requireReady,
   deferredRequirements,
   verifyFrozenInputs,
+  preparationErrors,
 } from "../../skills/wewo-qa-case-executor/scripts/execution.mjs";
 import {
   checkErrors,
@@ -191,10 +192,12 @@ export function validateManifest(
     if (duplicates(c.automation.map((a) => a.target_id)).length)
       errors.push(label + ": duplicate automation assessment");
     if (
-      !sameSet(
-        c.applicable_targets,
-        c.automation.map((a) => a.target_id),
-      )
+      (m.schema_version !== "3.1" &&
+        !sameSet(
+          c.applicable_targets,
+          c.automation.map((a) => a.target_id),
+        )) ||
+      c.automation.some((a) => !c.applicable_targets.includes(a.target_id))
     )
       errors.push(
         label + ": automation assessment must exactly match applicable targets",
@@ -244,7 +247,7 @@ export function validateManifest(
                 "; reconcile the business baseline before final export",
             );
         }
-      if (a.status !== "pending")
+      if (a.status !== "pending" && (m.schema_version !== "3.1" || a.check))
         errors.push(
           ...checkErrors(a.check).map((e) => label + "/" + a.id + ": " + e),
         );
@@ -553,8 +556,29 @@ export async function validateResults(
       auto = c?.automation.find((a) => a.target_id === r.target_id),
       label = r.case_id + "/" + r.target_id,
       status = r.status;
-    if (!c || !auto) continue;
+    if (!c) continue;
     const add = (s) => errors.push(label + ": " + s);
+    if (!auto) {
+      if (
+        r.attempts ||
+        !["blocked", "not-run"].includes(status) ||
+        r.assertions.length ||
+        r.evidence.length ||
+        r.native_test ||
+        r.direct_execution
+      )
+        add(
+          "unprepared case cannot contain execution results or a passing status",
+        );
+      continue;
+    }
+    if (r.attempts || ["passed", "failed", "flaky"].includes(status)) {
+      const unprepared = preparationErrors(c, r.target_id);
+      if (unprepared.length) {
+        errors.push(...unprepared);
+        continue;
+      }
+    }
     if (profile && ["passed", "failed", "flaky"].includes(status)) {
       const allowed =
         r.direct_execution && status !== "passed"

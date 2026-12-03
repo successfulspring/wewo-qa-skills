@@ -315,8 +315,31 @@ export function readTable(book, name, headers, { headerRow = 1 } = {}) {
   }
   return rows;
 }
-export const workbookBytes = async (b) =>
-  Buffer.from(await b.xlsx.writeBuffer());
+export async function workbookBytes(b) {
+  const bytes = Buffer.from(await b.xlsx.writeBuffer()),
+    zip = await readZip(bytes);
+  let changed = false;
+  // ExcelJS writes literal CR in cell text. XML readers normalize CR/CRLF to LF,
+  // falsely marking our own source/reply cells as edited. Character references
+  // preserve the authored text without relaxing human-edit comparison.
+  for (const entry of Object.values(zip.files).filter((f) =>
+    f.name.endsWith(".xml"),
+  )) {
+    const text = await entry.async("string");
+    if (!text.includes("\r")) continue;
+    const encoded = text.replace(
+      /(<t(?:\s[^>]*)?>)([\s\S]*?)(<\/t>)/gu,
+      (_, open, value, close) => open + value.replaceAll("\r", "&#13;") + close,
+    );
+    if (encoded !== text) {
+      zip.file(entry.name, encoded);
+      changed = true;
+    }
+  }
+  return changed
+    ? zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" })
+    : bytes;
+}
 export const metaRows = (b) => {
   const sheet = b.getWorksheet("_baseline");
   if (!sheet) throw new ValidationFailure(["missing workbook baseline"]);

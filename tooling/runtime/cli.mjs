@@ -76,6 +76,7 @@ const commands = {
     "base-sha256=",
     "review-notes=",
     "change-note=",
+    "execution-only",
   ],
   "inspect-design": ["design?", "schema=", "case=", "point="],
   "build-deliverables": ["directory", "stage="],
@@ -197,6 +198,7 @@ export async function main(argv = process.argv.slice(2)) {
             baseSha256: o["base-sha256"] ?? null,
             reviewNotes: o["review-notes"] ?? null,
             changeNote: o["change-note"] ?? null,
+            executionOnly: !!o["execution-only"],
           };
           if (o.changes)
             output(

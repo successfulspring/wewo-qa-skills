@@ -2,7 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { fixture, temp, artifactSet } from "./helpers.mjs";
+import {
+  fixture,
+  businessFixture,
+  preparationChanges,
+  temp,
+  artifactSet,
+} from "./helpers.mjs";
 import {
   clone,
   canonical,
@@ -54,6 +60,210 @@ import {
   translator,
   LEGACY_HEADERS,
 } from "../skills/wewo-qa-case-designer/scripts/labels.mjs";
+
+test("business design shorthand preserves authored outcomes and all suite views without guessing execution", async (t) => {
+  const d = businessFixture(),
+    authored = clone(d),
+    root = temp(t),
+    p = path.join(root, ".qa-state/design.json");
+  delete d.schema_version;
+  for (const c of d.cases) {
+    const assertions = c.assertions;
+    delete c.assertions;
+    delete c.automation;
+    delete c.runtime_requirement_refs;
+    for (const s of c.steps) {
+      s.checks = s.assertion_refs.map((id) => {
+        const a = assertions.find((x) => x.id === id);
+        return {
+          point: a.test_point_refs[0],
+          observation: a.observation,
+          targets: a.target_ids,
+        };
+      });
+      delete s.assertion_refs;
+    }
+  }
+  const n = normalize(d);
+  assert.equal(n.schema_version, "3.1");
+  assert.deepEqual(n.tree, normalize(authored).tree);
+  for (const [i, c] of n.cases.entries()) {
+    assert.deepEqual(
+      c.steps.map((s) => [s.action, s.expected]),
+      authored.cases[i].steps.map((s) => [s.action, s.expected]),
+    );
+    assert.deepEqual(
+      c.assertions.map((a) => [a.expected, a.observation, a.target_ids]),
+      authored.cases[i].assertions.map((a) => [
+        a.expected,
+        a.observation,
+        a.target_ids,
+      ]),
+    );
+    assert.deepEqual(c.automation, []);
+    assert.ok(
+      c.assertions.every((a) => !a.check && !a.required_evidence.length),
+    );
+  }
+  const stored = await applyDesign(p, d, {
+    reviewNotes:
+      "Synthetic source, observations and suite comparison completed.",
+  });
+  await buildDelivery(root, "final");
+  for (const suite of SUITES) {
+    const read = await readCaseWorkbook(
+      path.join(root, "test-cases." + suite + ".xlsx"),
+    );
+    assert.deepEqual(read.edited, stored);
+  }
+  const ambiguous = clone(d);
+  delete ambiguous.cases[0].steps[0].checks[0].targets;
+  assert.throws(() => normalize(ambiguous), /multi-target/);
+  const wrongLeaf = clone(d);
+  wrongLeaf.cases[0].steps[0].checks[0].point = "TP-MISSING";
+  assert.throws(() => normalize(wrongLeaf), /unknown leaf/);
+  const old = clone(n);
+  old.schema_version = "3.0";
+  assert.throws(() => validateManifest(old));
+  const bad = clone(n);
+  bad.cases[0].assertions[0].expected = "invented";
+  assert.throws(() => validateManifest(bad), /expectation differs/);
+});
+
+test("first delivery preserves CRLF source and reply text without bypassing generated-sheet edit protection", async (t) => {
+  const root = temp(t),
+    d = businessFixture(),
+    p = path.join(root, ".qa-state/design.json");
+  const literal =
+    "Confirmed answer:\r\n  first line\rsecond line\nLiteral entity &#13; remains text.";
+  d.sources[0].excerpts[0].content += "\r\n" + literal;
+  d.decisions[0].resolution += "\r\n" + literal;
+  d.cases[0].preconditions.push(literal);
+  await applyDesign(p, d, {
+    reviewNotes: "Synthetic mixed-newline source and business review.",
+  });
+  const original = loadJson(p);
+  await buildDelivery(root, "final");
+  const bookPath = path.join(root, "test-cases.full.xlsx");
+  assert.deepEqual((await readCaseWorkbook(bookPath)).edited, original);
+  const book = await loadExcel(bookPath);
+  const cell = book.getWorksheet("设计依据").getCell("F2");
+  assert.ok(cell.value.includes(literal));
+  cell.value = cell.value.replace("first line", "changed meaning");
+  writeBytes(bookPath, await workbookBytes(book));
+  await assert.rejects(
+    readCaseWorkbook(bookPath),
+    /generated design rows changed/,
+  );
+});
+
+test("business shorthand keeps unknown outcomes pending through English draft roundtrip", async (t) => {
+  const d = businessFixture(),
+    p = path.join(temp(t), "design.json");
+  d.project.output_language = "en";
+  d.stage = "draft";
+  d.review = { status: "pending" };
+  const q = {
+    id: "Q2.1",
+    description: "Which nickname?",
+    impact: "Displayed identity",
+    source_refs: ["SRC-001"],
+    status: "open",
+    answers: [],
+  };
+  d.questions.push(q);
+  const leaf = d.tree.children[0].children[1];
+  Object.assign(leaf, { status: "pending", question_refs: [q.id] });
+  delete leaf.verification.expected;
+  const c = d.cases[0],
+    assertions = c.assertions;
+  c.steps[0] = {
+    action: c.steps[0].action,
+    checks: assertions.map((a) => ({
+      point: a.test_point_refs[0],
+      observation: a.observation,
+      targets: a.target_ids,
+    })),
+  };
+  c.assertions = [];
+  const saved = await applyDesign(p, d);
+  assert.match(saved.cases[0].steps[0].expected, /Pending: Q2.1/);
+  assert.ok(
+    saved.cases[0].assertions.some(
+      (a) => a.status === "pending" && !a.expected && !a.check,
+    ),
+  );
+  assert.throws(() => validateManifest(saved), /pending/);
+  await renderCaseWorkbooks(p, { draft: true });
+  assert.deepEqual(
+    (await readCaseWorkbook(path.join(path.dirname(p), "test-cases.full.xlsx")))
+      .edited,
+    saved,
+  );
+});
+
+test("execution-only preparation preserves business review and rejects business edits atomically", async (t) => {
+  const root = temp(t),
+    p = path.join(root, "design.json"),
+    d = businessFixture();
+  const original = await applyDesign(p, d, {
+    reviewNotes: "Synthetic business review completed.",
+  });
+  const prepared = fixture(),
+    changes = preparationChanges(prepared);
+  const digest = fileHash(p),
+    options = {
+      baseSha256: digest,
+      executionOnly: true,
+      changeNote:
+        "Synthetic execution routes and observations prepared against fixture.",
+    };
+  for (const extra of [
+    {
+      op: "update",
+      collection: "cases",
+      id: d.cases[0].id,
+      value: { title: "changed business" },
+    },
+    {
+      op: "update",
+      collection: "design",
+      value: { review: { notes: "forged review" } },
+    },
+    {
+      op: "update",
+      collection: "cases",
+      id: d.cases[0].id,
+      value: { suite_membership: ["full"] },
+    },
+  ]) {
+    await assert.rejects(
+      applyDesignChanges(p, [...changes, extra], options),
+      /unchanged business/,
+    );
+    assert.equal(fileHash(p), digest);
+  }
+  await assert.rejects(
+    applyDesignChanges(p, changes, { ...options, changeNote: null }),
+    /actual change note/,
+  );
+  await applyDesignChanges(p, changes, options);
+  const result = loadJson(p);
+  assert.equal(result.stage, "final");
+  assert.deepEqual(result.review, original.review);
+  assert.deepEqual(result.tree, original.tree);
+  assert.deepEqual(
+    result.cases.map((c) => c.steps),
+    original.cases.map((c) => c.steps),
+  );
+  assert.deepEqual(result.runtime_requirements, prepared.runtime_requirements);
+  assert.match(
+    loadJson(path.join(root, "history", digest + ".json")).change_note,
+    /execution routes/,
+  );
+  await renderCaseWorkbooks(p);
+  await validateCaseWorkbooks(p);
+});
 
 const badDesigns = {
   "duplicate case ID": (d) => d.cases.push(clone(d.cases[0])),
@@ -248,7 +458,9 @@ test("apply uses compare-and-swap, keeps history and does not duplicate no-op re
 test("incremental updates retain omitted coverage, invalidate review and reject stale changes", async (t) => {
   const root = temp(t),
     p = path.join(root, ".qa-state/design.json");
-  await applyDesign(p, fixture(), { reviewNotes: "Synthetic baseline review" });
+  await applyDesign(p, fixture(), {
+    reviewNotes: "Synthetic baseline review",
+  });
   const before = loadJson(p),
     digest = fileHash(p);
   const changes = [
@@ -259,7 +471,7 @@ test("incremental updates retain omitted coverage, invalidate review and reject 
       value: { title: "A clearer business title" },
     },
   ];
-  const result = await applyDesignChanges(p, changes, { baseSha256: digest });
+  const result = await applyDesignChanges(p, changes[0], { baseSha256: digest });
   const after = loadJson(p);
   assert.equal(after.stage, "draft");
   assert.equal(after.review.status, "pending");

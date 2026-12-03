@@ -27,7 +27,12 @@ import {
   validateProfileFile,
   validateResultsFile,
 } from "../../../tooling/runtime/validation.mjs";
-import { selectedPairs, isExternal, blockedInputItems } from "./execution.mjs";
+import {
+  selectedPairs,
+  isExternal,
+  blockedInputItems,
+  preparationErrors,
+} from "./execution.mjs";
 import {
   evaluateObservations,
   directExecutionIssues,
@@ -370,6 +375,8 @@ export function judge(data, m, base) {
     if (!r.attempts) continue;
     const c = cases[r.case_id];
     if (!c) error("unknown case in observations");
+    if (preparationErrors(c, r.target_id).length)
+      error("cannot judge unprepared execution metadata");
     const planned = byId(
         c.assertions.filter((a) => a.target_ids.includes(r.target_id)),
       ),
@@ -479,8 +486,14 @@ export function automaticGate(d, m) {
     relevant = d.results.filter(
       (r) =>
         cases[r.case_id].automation.find((a) => a.target_id === r.target_id)
-          .feasibility !== "manual",
+          ?.feasibility !== "manual",
     );
+  if (
+    relevant.some(
+      (r) => preparationErrors(cases[r.case_id], r.target_id).length,
+    )
+  )
+    return "INCOMPLETE";
   if (relevant.some((r) => r.status === "failed")) return "FAILED";
   if (m.intake && blockedInputItems(m, d.run.suite, d.run.targets).length)
     return "INCOMPLETE";

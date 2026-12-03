@@ -32,9 +32,9 @@ export function validateStructure(
   d,
   { final = false, requireTree = false } = {},
 ) {
-  if (d?.schema_version !== "3.0")
+  if (!["3.0", "3.1"].includes(d?.schema_version))
     throw new ValidationFailure([
-      "design schema 3.0 required; preserve earlier directories and migrate their reviewed content and edits explicitly",
+      "design schema 3.0 or 3.1 required; preserve earlier directories and migrate their reviewed content and edits explicitly",
     ]);
   fail(schemaErrors(d, DESIGN_SCHEMA));
   const errors = [],
@@ -152,7 +152,7 @@ export function validateStructure(
 }
 export function normalize(design) {
   const d = clone(design);
-  d.schema_version ??= "3.0";
+  d.schema_version ??= "3.1";
   for (const key of [
     "decisions",
     "questions",
@@ -174,6 +174,78 @@ export function normalize(design) {
     tree(d.tree, true);
     const leaves = byId([...walk(d.tree)].filter((n) => !n.children.length));
     for (const c of d.cases) {
+      if (d.schema_version === "3.1") {
+        c.automation ??= [];
+        c.runtime_requirement_refs ??= [];
+        c.assertions ??= [];
+        for (const [i, step] of c.steps.entries()) {
+          if (!Object.hasOwn(step, "checks")) continue;
+          if (
+            step.assertion_refs?.length ||
+            !Array.isArray(step.checks) ||
+            !step.checks.length
+          )
+            throw new ValidationFailure([
+              c.id +
+                ": step checks require a nonempty list without assertion_refs",
+            ]);
+          step.assertion_refs = [];
+          const expectations = [];
+          for (const [j, check] of step.checks.entries()) {
+            if (
+              Object.keys(check).some(
+                (k) => !["point", "observation", "targets"].includes(k),
+              )
+            )
+              throw new ValidationFailure([
+                c.id + ": unsupported business check field",
+              ]);
+            const leaf = leaves[check.point];
+            if (!leaf)
+              throw new ValidationFailure([
+                c.id + ": unknown leaf " + check.point,
+              ]);
+            const targets =
+              check.targets ??
+              (c.applicable_targets.length === 1 ? c.applicable_targets : null);
+            if (!targets)
+              throw new ValidationFailure([
+                c.id + ": multi-target checks require explicit targets",
+              ]);
+            const a = {
+              id:
+                "AS-" +
+                c.id.replace(/^QA-/, "") +
+                "-S" +
+                (i + 1) +
+                "-" +
+                (j + 1),
+              description: leaf.title,
+              observation: check.observation,
+              test_point_refs: [check.point],
+              target_ids: clone(targets),
+              required_evidence: [],
+              ...(leaf.status === "pending"
+                ? {
+                    status: "pending",
+                    question_refs: clone(leaf.question_refs),
+                  }
+                : { expected: leaf.verification.expected }),
+            };
+            c.assertions.push(a);
+            step.assertion_refs.push(a.id);
+            expectations.push(
+              a.expected ??
+                (d.project.output_language === "en"
+                  ? "Pending: "
+                  : "待确认：") + a.question_refs.join(", "),
+            );
+          }
+          step.expected ??= expectations.join("\n");
+          delete step.checks;
+        }
+        for (const a of c.assertions) a.required_evidence ??= [];
+      }
       for (const a of c.assertions) {
         const points = a.test_point_refs.map((id) => leaves[id]);
         // This text already has to equal the authored leaf. Do not infer a
@@ -221,13 +293,18 @@ export function designCounts(d) {
 
 // ID-based edits preserve omitted objects. The merged design goes through the
 // same full validation, edit protection, revision check and atomic publication.
+const changeList = (changes) =>
+  changes && typeof changes === "object" && !Array.isArray(changes)
+    ? [changes]
+    : changes;
 export function mergeDesignChanges(original, changes) {
+  changes = changeList(changes);
   const reject = (s) => {
     throw new ValidationFailure([s]);
   };
   if (!Array.isArray(changes) || !changes.length)
     reject(
-      "changes must be a non-empty array; inspect-design --schema design_change",
+      "changes must be an operation or non-empty array; inspect-design --schema design_change",
     );
   const schema = loadJson(DESIGN_SCHEMA).$defs.design_change,
     d = clone(original),
@@ -418,6 +495,7 @@ export function mergeDesignChanges(original, changes) {
 
 export async function applyDesignChanges(p, changes, options = {}) {
   return operation(async () => {
+    changes = changeList(changes);
     const before = loadJson(p),
       digest = fileHash(p);
     if (digest !== options.baseSha256)
@@ -429,6 +507,7 @@ export async function applyDesignChanges(p, changes, options = {}) {
     // A changed final baseline is a draft until an actual review is provided.
     if (
       !options.reviewNotes &&
+      !options.executionOnly &&
       candidate.stage === "final" &&
       !equal(candidate, before) &&
       !changes.some(
@@ -474,10 +553,25 @@ export async function protectEdits(p, candidate) {
 }
 const omit = (d, keys) =>
   Object.fromEntries(Object.entries(d).filter(([k]) => !keys.includes(k)));
+// Executor can prepare technical observations without changing reviewed business.
+const businessContent = (d) => ({
+  ...omit(d, ["generated_at", "runtime_requirements"]),
+  cases: d.cases.map((c) => ({
+    ...omit(c, ["automation", "runtime_requirement_refs"]),
+    assertions: c.assertions.map((a) =>
+      omit(a, ["check", "required_evidence", "runtime_requirement_refs"]),
+    ),
+  })),
+});
 export async function applyDesign(
   p,
   candidate,
-  { baseSha256 = null, reviewNotes = null, changeNote = null } = {},
+  {
+    baseSha256 = null,
+    reviewNotes = null,
+    changeNote = null,
+    executionOnly = false,
+  } = {},
 ) {
   return operation(async () => {
     p = path.resolve(p);
@@ -506,12 +600,26 @@ export async function applyDesign(
         "invalid authored design structure: " + e.message,
       ]);
     }
-    if (
-      !original ||
-      !equal(
-        omit(original, ["review", "stage", "generated_at"]),
-        omit(candidate, ["review", "stage", "generated_at"]),
+    if (executionOnly) {
+      if (original) validateManifest(original, { final: true });
+      if (
+        !original ||
+        original.stage !== "final" ||
+        !changeNote?.trim() ||
+        reviewNotes !== null ||
+        !equal(businessContent(normalize(original)), businessContent(candidate))
       )
+        throw new ValidationFailure([
+          "execution-only preparation requires an existing final design, an actual change note, no review-notes and unchanged business content/review",
+        ]);
+    }
+    if (
+      !executionOnly &&
+      (!original ||
+        !equal(
+          omit(original, ["review", "stage", "generated_at"]),
+          omit(candidate, ["review", "stage", "generated_at"]),
+        ))
     ) {
       const findings = candidate.review.findings;
       candidate.review = {

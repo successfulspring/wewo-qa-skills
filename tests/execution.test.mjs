@@ -9,6 +9,7 @@ import {
   directResult,
   externalSet,
   readyProfile,
+  businessFixture,
 } from "./helpers.mjs";
 import {
   clone,
@@ -47,6 +48,113 @@ import {
   validateInputFiles,
 } from "../skills/wewo-qa-case-executor/scripts/execution.mjs";
 import { loadExcel, workbookBytes } from "../tooling/runtime/office.mjs";
+import { renderCaseWorkbooks } from "../skills/wewo-qa-case-designer/scripts/workbooks.mjs";
+
+test("business-only final design remains reportable but cannot execute, pass or bypass preparation", async (t) => {
+  const root = temp(t),
+    m = businessFixture(),
+    manifestPath = path.join(root, "design.json"),
+    base = path.join(root, "runs/business-only"),
+    profilePath = path.join(base, "execution-profile.json");
+  m.project.output_language = "en";
+  writeJson(manifestPath, m);
+  await renderCaseWorkbooks(manifestPath);
+  const profile = await buildProfile(m, manifestPath, profilePath, "smoke", [
+    "web-chrome",
+  ]);
+  assert.ok(
+    profile.case_readiness.every(
+      (r) => r.status === "pending" && r.route === "none",
+    ),
+  );
+  assert.match(profile.case_readiness[0].reason, /not prepared yet/);
+  profile.environments = readyProfile(clone(profile), m).environments;
+  writeJson(profilePath, profile);
+  const output = await startDirect(manifestPath, profilePath),
+    data = loadJson(output),
+    r = data.results[0];
+  assert.equal(automaticGate(data, m), "INCOMPLETE");
+  await assert.rejects(
+    recordDirect(output, manifestPath, {
+      kind: "begin",
+      case_id: r.case_id,
+      target_id: r.target_id,
+      tool: "synthetic",
+    }),
+    /readiness is pending/,
+  );
+  const forged = clone(data);
+  forged.results[0].status = "passed";
+  forged.results[0].direct_execution = {
+    route: "browser-ui",
+    tools: ["synthetic"],
+    steps: [],
+  };
+  assert.equal(automaticGate(forged, m), "INCOMPLETE");
+  delete forged.results[0].direct_execution;
+  await assert.rejects(
+    validateResults(forged, m, manifestPath, base, profile),
+    /unprepared/,
+  );
+  const ready = readyProfile(clone(profile), m);
+  await assert.rejects(
+    validateProfile(ready, m, manifestPath),
+    /execution preparation/,
+  );
+  const manual = clone(profile);
+  manual.case_readiness[0].status = "manual";
+  manual.case_readiness[0].reason = "pretend manual";
+  await assert.rejects(
+    validateProfile(manual, m, manifestPath),
+    /silently change/,
+  );
+  await finishDirect(output, manifestPath, {
+    interrupted: true,
+    reason: "Execution preparation pending.",
+  });
+  const report = await renderReport(loadJson(output), m, {
+    base,
+    output: path.join(root, "report.xlsx"),
+  });
+  assert.ok(report.length > 0);
+  const external = await externalSet(path.join(root, "human"));
+  delete external.manifest.cases[0].assertions[0].check;
+  writeJson(external.manifestPath, external.manifest);
+  await assert.rejects(validateManifestFile(external.manifestPath), /check/);
+});
+
+test("execution preparation is per selected case and partial readiness cannot hide an unprepared assertion", async (t) => {
+  const f = await executionSet(temp(t), { suite: "full" });
+  f.manifest.schema_version = "3.1";
+  const c = f.manifest.cases[0],
+    a = c.assertions[0];
+  delete a.check;
+  a.required_evidence = [];
+  writeJson(f.manifestPath, f.manifest);
+  await renderCaseWorkbooks(f.manifestPath);
+  const p = readyProfile(
+    await buildProfile(f.manifest, f.manifestPath, f.profilePath, "full", [
+      "web-chrome",
+    ]),
+    f.manifest,
+  );
+  const r = p.case_readiness.find((r) => r.case_id === c.id);
+  Object.assign(r, {
+    status: "partial",
+    reason: "Missing observation",
+    deferred_assertions: [{ assertion_id: a.id, reason: "Missing metadata" }],
+  });
+  await assert.rejects(
+    validateProfile(p, f.manifest, f.manifestPath),
+    /comparator and evidence/,
+  );
+  r.status = "pending";
+  delete r.deferred_assertions;
+  await validateProfile(p, f.manifest, f.manifestPath);
+  assert.ok(
+    p.case_readiness.some((r) => r.case_id !== c.id && r.status === "ready"),
+  );
+});
 
 const resultMutations = {
   "missing assertion": (d) => d.results[0].assertions.pop(),
