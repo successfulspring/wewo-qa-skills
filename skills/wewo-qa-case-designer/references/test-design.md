@@ -1,6 +1,14 @@
 # Test engineering decisions
 
-Use this guide during design and review. It provides decision criteria, not a checklist that must be copied into every rule. Select applicable techniques with the model; detailed decision/state tables are useful working material when they clarify a real interaction, not mandatory artifacts.
+Read when: the [test basis](test-basis.md) is complete and conditions/inventory exist.
+
+Outputs: tree, atomic leaves, cases, assertions and suite selection.
+
+Do not proceed until: every condition reaches a case-backed leaf; suites are consistent; unknown expectations remain pending.
+
+Next: [review](review.md).
+
+This guide provides decision criteria, not a checklist copied into every rule. Select applicable techniques with the model; detailed decision/state tables are useful working material when they clarify a real interaction, not mandatory artifacts.
 
 ## Establish the test mission
 
@@ -18,6 +26,10 @@ Distinguish explicit requirements, confirmed existing contracts, justified conse
 
 Use historical cases/defects only after checking version, scope and authority. Reuse their reasoning patterns, but re-establish expected results from applicable evidence; an old pending question may already have an answer, and a detailed human expectation may still be unsupported. An implementation report that says a feature is missing does not cancel the confirmed acceptance expectation.
 
+## Test basis
+
+Read [test basis](test-basis.md) before this file. Source inventory, operations, risk decisions and the condition ledger are built there; this file starts from the completed ledger.
+
 ## Select techniques where they add value
 
 | Business characteristic | Useful design work |
@@ -28,6 +40,7 @@ Use historical cases/defects only after checking version, scope and authority. R
 | State-dependent events | Allowed and denied transitions, initial-state preparation, resulting state and protected invariants. Include sequence/repeat effects where relevant. |
 | Roles, ownership or data scope | Permitted and denied operations, cross-object access and visibility, with actual authorization rules. |
 | Collections or aggregation | Empty/single/multiple members, mixed eligibility, overlaps, identity mapping, order and boundary records as applicable. Equal counts do not establish equal membership. |
+| Visible fields, columns, status values or counts | Each independently observable value, empty/placeholder and protected neighboring state gets its own leaf; do not treat "record displayed correctly" as one outcome. |
 | Copying or cloning | Supported value types and structures, retained/cleared associations, new identity and source/copy independence according to the contract. |
 | Writes, asynchronous work or changing context | Relevant cancellation, failed/partial completion, repeated actions, recovery and stale/interleaved results. Confirm the expected preservation/recovery behavior. |
 | Cross-object effects | Trigger, shared identity, before/after observations and invariants for each affected consumer; include supported failure/rollback behavior. |
@@ -47,15 +60,39 @@ These interactions apply only to supported, in-scope behavior. They do not estab
 
 ## Author the tree and executable cases
 
-Choose a business hierarchy that helps a tester navigate. For a stateful lifecycle, states can group entry conditions, permitted/denied actions, transitions and outcomes. For queries or input/output behavior, group by operations, decisive conditions and results; do not invent a state machine. Share common conditions in parents. Do not prescribe a fixed depth or eliminate every single-child branch; each level should contribute meaning. Titles should be short enough to scan and their visible path should identify condition, trigger and result. Notes hold detailed provenance and setup.
+Choose a business hierarchy that helps a tester navigate, driven by the condition ledger rather than by existing case rows. In schema 3.5, each leaf verifies one independently judgeable result; do not use a title such as complete/all/normal/correct/consistent to bundle field values, counts, members, permissions or state changes. For a stateful lifecycle, states can group entry conditions, permitted/denied actions, transitions and outcomes. For queries or input/output behavior, group by operations, decisive conditions and results; do not invent a state machine. Share common conditions in parents. Do not prescribe a fixed depth or eliminate every single-child branch; each level should contribute meaning. Titles should be short enough to scan and their visible path should identify condition, trigger and result. Notes hold detailed provenance and setup.
+
+Branch before you reach leaves. Human test XMind commonly runs five to seven levels because each level narrows the condition: module → feature/entry → actor, state or field/aspect → data class or operation → concrete outcome. A three-level `module → feature → leaf` tree is appropriate only when the feature genuinely has one condition aspect and at most four leaves. When sibling leaves differ, the distinguishing dimension becomes a named intermediate group, not part of a long leaf title:
+
+- different actors, roles, ownership or visibility → branch by actor/role;
+- different entry points or surfaces → branch by entry point;
+- different initial or resulting state → branch by state/before-after;
+- different fields, columns, controls or layout areas → branch by field/aspect;
+- empty, single, multiple, pagination, sorting or counting → branch by collection/cardinality;
+- different operations within one feature → branch by operation;
+- success versus cancel/failure/retry/duplicate/recovery → branch by outcome path;
+- different consumers or observation locations → branch by consumer.
+
+A group title names the branch dimension (`失败与重试`, `权限`, `分页与计数`, `字段复制`), not `测试点` or `其他`. Every leaf's visible path should read as "which condition, by whom/where, what result" so a tester can find a field boundary, state transition, permission outcome or consumer result without opening notes. Do not add levels that repeat the parent or split every value into its own branch. For a substantial design (about 40+ leaves), a four-level tree is a warning that conditions were compressed into leaf titles; add the missing branches or record a resolved `structure` finding explaining why the feature is genuinely flat.
 
 The tree and case list describe the same business conditions in different forms. Organize the tree by shared entry point, actor, field or state and branch on meaningful alternatives; do not copy case rows into a flat list, or deduplicate different conditions merely because their expected wording matches. A tester should find a named field's boundary, a particular state transition or a consumer's result in the visible path without searching case notes. A coherent case can cover several leaves; a shared invariant may be reused only while its visible condition/action scope remains accurate. Reconcile the tree after case design exposes additional conditions.
 
-Each leaf represents one independently judgeable outcome with rule references and `verification={condition, action, expected}`. Different conditions or operations may need distinct leaves even if expected text matches. A uniform invariant over a collection can be one leaf when it verifies the complete relevant identity/value mapping; independently observable associations, state changes and numeric effects remain separate.
+Each leaf represents one independently judgeable outcome with rule references, `condition_refs` and `verification={condition, action, expected}`. Different conditions or operations may need distinct leaves even if expected text matches. A uniform invariant over a collection can be one leaf when it verifies the complete relevant identity/value mapping; independently observable associations, state changes and numeric effects remain separate.
 
 First choose the behavior to exercise: actor, starting state, data, action and relevant sequence. Then separately decide what observations prove it correct: required visible or persisted results, affected consumers, and what must remain unchanged. Select these from the contract, not from whichever assertion is easiest to implement. A success message alone cannot prove a required new identity, saved value or association; equal totals cannot prove equal membership. This is a reasoning sequence, not another document or confirmation stage.
 
-Build cases around those reproducible scenarios. Include concrete data or unambiguous selection criteria, preparation, ordered actions, completion/settlement condition, observation location and cleanup. Bind each required result to the step that observes it, identifying the same subject in before/after checks. Avoid “normal result”, unspecified waits and invented messages. A case can cover several independently judged outcomes in a coherent journey. Repeated data may share a case when every named variant has explicit input, reset, action and its own observation/assertion; distinct setup or action paths must remain independently reproducible. Do not split every value into a case or combine unrelated journeys to meet a count. Missing observation access is an execution prerequisite to resolve, not a reason to drop the acceptance result. Choose smoke by a short demonstrable core journey, not by hiding a full matrix inside a few cases.
+Build cases around those reproducible scenarios. Include concrete data or unambiguous selection criteria, preparation, ordered actions, completion/settlement condition, observation location and cleanup. Bind each required result to the step that observes it, identifying the same subject in before/after checks. Avoid “normal result”, unspecified waits and invented messages.
+
+A case is one reproducible scenario with one preparation and one continuous path. It may cover several leaves when every observation happens in the same pass, on the same actor and data, without resetting or navigating away. Split the case when any of these differs:
+
+- preparation, fixture, account, role or starting state;
+- the path branches into success versus cancel/failure/retry/duplicate/recovery, or a retry needs isolated state;
+- the observation requires a different surface, a reopened page, a different consumer, or a clearly later timing;
+- the case would span more than two distinct operations or more than five leaves.
+
+A create-then-see-it-in-the-list case may keep the action and its consumer observation together; a create→list→detail→clone→permission journey must become separate cases with their own preparation and assertions. Repeated data may share a case when every named variant has explicit input, reset, action and its own observation/assertion; distinct setup or action paths must remain independently reproducible. Do not split every value into a case, and do not merge unrelated journeys to meet a count.
+
+Choose smoke per module, not only as one global minimum path: each module with in-scope full coverage needs at least one short case that proves its core entry, data and primary flow. A module without a smoke case needs a real reason in the structure review. Never hide a full matrix inside a few smoke cases.
 
 Choose data that can expose the relevant failure: a populated source association can reveal failure to clear it, while an empty-only sample cannot; different creation/update ordering can reveal the wrong sort key. When the contract requires preserving optional values, populated and empty representatives may both be needed. Do not extend a contract that specifies only one of those states. Check transient/intermediate states while they are observable, before switching context or continuing an operation that removes them. Give meaningful step-specific expectations instead of repeating generic completion/evidence text and deferring every assertion to a final check.
 
@@ -69,8 +106,8 @@ Maintain smoke ⊆ regression ⊆ full. Use the same case IDs, steps and asserti
 
 ## Review the design, then record the conclusion
 
-Review original material and confirmed decisions (using verified reading caches when unchanged), including clauses outside the techniques emphasized above. Check whether each obligation has an adequate scenario and observable result; challenge overbroad “not applicable” decisions. On updates, follow changed shared rules to every affected entry point, state and consumer, then reconcile the whole scope before finalizing. Explain reduced case/assertion/suite coverage against changed requirements or verified duplication; equal counts alone do not prove preservation. For important behaviors, propose a plausible wrong result and identify the data, observation step and assertion that would expose it. For example, correct rows with an outdated count require a count observation; a generic “list correct” check is insufficient. If nothing would detect the error, repair the gap or record the missing business decision. This reasoning is not evidence that a product defect exists or was executed; Designer does not run exploratory product tests.
+Review original material and confirmed decisions (using verified reading caches when unchanged), including clauses outside the techniques emphasized above. Check whether each obligation has an adequate scenario and observable result; challenge overbroad “not applicable” decisions. On updates, follow changed shared rules to every affected entry point, state and consumer, then reconcile the whole scope before finalizing. Explain reduced case/assertion/suite coverage against changed requirements or verified duplication; equal counts alone do not prove preservation. For important behaviors, propose a plausible wrong result and identify the data, observation step and assertion that would expose it. For example, correct rows with an outdated count require a count observation; a generic “list correct” check is insufficient. Record this for each high-risk condition and each case, not only as a final summary. If nothing would detect the error, repair the gap or record the missing business decision. This reasoning is not evidence that a product defect exists or was executed; Designer does not run exploratory product tests.
 
-Review the visible tree for meaningful grouping and all cases for data/setup, steps, observation, oracle consistency and suite rationale. Keep findings only when they explain an actual gap or repair. Record a concise review conclusion including residual limitations in the existing design; software verifies its presence and disposition, not its truth.
+Review the visible tree for meaningful grouping and all cases for data/setup, steps, observation, oracle consistency and suite rationale. Keep findings only when they explain an actual gap or repair. Record a concise review conclusion including residual limitations in the existing design; software verifies its presence and disposition, not its truth. Condition/leaf/case binding proves traceability, not that the case data and action can actually exercise the condition; the review must still challenge each high-risk condition, and the generation benchmark remains the semantic gate.
 
 For Skill maintenance comparisons, freeze source versions, applicable replies and exclusions; keep model/tool conditions comparable. Generate independently before revealing human cases or held-out faults. Compare condition/action/outcome coverage as covered, partial, missing, conflicting, unsupported or excluded; human expectations also need valid business evidence. Track harmful omissions, wrong expectations, duplication, executability and reviewer effort. A case repeatedly used to tune the Skill is a regression example, not independent evidence of generalization; include a previously unused requirement before claiming broader improvement. Actual fault detection needs authorized execution with evidence and a healthy control. Counts, tree depth, source links and passing tool tests do not measure exhaustive business coverage.

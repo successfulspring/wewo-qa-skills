@@ -1,5 +1,9 @@
 # Design examples
 
+Read when: a concrete design choice is unclear, such as input variation, entry-point differences, combined conditions or staged changes. Do not preload this file.
+
+Borrow the reasoning, not the fictional product rules or a fixed tree shape.
+
 以下均为虚构的内部管理功能，用于说明如何从需求推导测试条件，不是公司的已确认业务规则。仅阅读与当前需求匹配的小节；不要复制功能、预期或树的层级。未在实际需求中说明的行为应查证或澄清。
 
 ## Input variations
@@ -26,6 +30,25 @@
 ```
 
 工具只整理编号和重复文本。模型负责每片叶子的条件/动作/预期及真实观察位置；不能用输入简写来压缩业务差异。标题和说明虽然都有“无效时拒绝”，仍不能共用一片不带字段条件的叶子。
+
+## Condition ledger
+
+**示例需求**：业务记录可以从详情或列表复制为新记录。复制保留可复制字段和关联关系、生成新标识、原记录不变；来源上下文是否继承、哪些字段清空由需求定义。
+
+这是虚构的“复制/派生”示例。实际需求没有复制/克隆操作时，不要生成这一组条件。
+
+**推导**：先列出原型/表格中的字段、列、按钮、状态和失败路径作为 inventory，再为“复制记录”这个操作建条件台账，最后写树和用例。不要因为正常流程能走通就结束。六类只是分析提示，不是每个操作都必须填满；没有业务影响的条件不要硬填。
+
+| 条件族 | 具体条件 | 处置 |
+| --- | --- | --- |
+| validation | 必填/非法输入、空值和不存在关联的复制结果，不同值类型是否按定义复制 | covered：分别准备 |
+| failure | 取消、提交失败、重复点击；提交过程中引用对象变化 | covered 或 pending；未知的提交时变化先提问 |
+| authorization | 无新增权限、只能查看、跨对象访问 | covered：准备有/无权限账号 |
+| state | 源记录状态、引用对象最新/旧版本、编辑期间发生版本变化 | covered：状态对照 |
+| collection | 关联项空/单/多，数量是否随复制变化 | covered：至少空与非空对照 |
+| cross-object | 来源上下文是否继承、原记录是否不变 | covered：按入口分别验证 |
+
+**常见遗漏**：只测一个入口；只复制普通文本；只验证“复制成功”；引用对象变化只测进入前，不测提交时。未知预期保留为 pending 条件，不要删除场景。
 
 ## Entry points
 

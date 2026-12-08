@@ -1,6 +1,6 @@
 {
   "name": "wewo-qa-skills",
-  "version": "0.5.6",
+  "version": "0.6.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -9,7 +9,9 @@
   "scripts": {
     "test": "node --test tests/*.test.mjs",
     "build": "node tooling/build.mjs",
-    "validate": "node tooling/package.mjs --validate"
+    "validate": "node tooling/package.mjs --validate",
+    "coverage:audit": "node tooling/coverage-audit.mjs",
+    "quality:benchmark": "node tooling/quality-benchmark.mjs"
   },
   "dependencies": {
     "@thednp/dommatrix": "3.1.4",

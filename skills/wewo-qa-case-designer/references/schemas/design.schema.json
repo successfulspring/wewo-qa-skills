@@ -20,7 +20,15 @@
     "schema_version": {
       "enum": [
         "3.0",
-        "3.1"
+        "3.1",
+        "3.2",
+        "3.3",
+        "3.4",
+        "3.5",
+        "3.6",
+        "3.7",
+        "3.8",
+        "3.9"
       ]
     },
     "generated_at": {
@@ -82,6 +90,24 @@
         "$ref": "#/$defs/decision"
       }
     },
+    "inventory": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/inventory_item"
+      }
+    },
+    "operations": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/operation"
+      }
+    },
+    "conditions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/condition"
+      }
+    },
     "runtime_requirements": {
       "type": "array",
       "items": {
@@ -126,7 +152,9 @@
                   "source-fidelity",
                   "coverage",
                   "executability",
-                  "oracle-consistency"
+                  "oracle-consistency",
+                  "atomicity",
+                  "structure"
                 ]
               },
               "scope_refs": {
@@ -411,6 +439,18 @@
           "type": "string",
           "pattern": "^[a-f0-9]{64}$"
         },
+        "cache_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "cache_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "segments_total": {
+          "type": "integer",
+          "minimum": 0
+        },
         "role": {
           "enum": [
             "product",
@@ -435,6 +475,25 @@
                 "minLength": 1
               },
               "content": {
+                "type": "string",
+                "minLength": 1
+              },
+              "kind": {
+                "enum": [
+                  "text",
+                  "table",
+                  "image",
+                  "topic",
+                  "note",
+                  "diagram",
+                  "slide",
+                  "page",
+                  "link",
+                  "sheet",
+                  "other"
+                ]
+              },
+              "asset_ref": {
                 "type": "string",
                 "minLength": 1
               }
@@ -1220,6 +1279,588 @@
         "answers"
       ]
     },
+    "inventory_item": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind",
+        "source_refs",
+        "content",
+        "review_status",
+        "disposition",
+        "risk"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^INV-[A-Z0-9]+(?:-[A-Z0-9]+)*$"
+        },
+        "kind": {
+          "enum": [
+            "text",
+            "table",
+            "image",
+            "field",
+            "column",
+            "control",
+            "state",
+            "action",
+            "rule",
+            "exception",
+            "consumer",
+            "section"
+          ]
+        },
+        "source_refs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1
+        },
+        "asset_ref": {
+          "type": "string",
+          "minLength": 1
+        },
+        "review_status": {
+          "enum": [
+            "reviewed",
+            "pending",
+            "unreadable"
+          ]
+        },
+        "disposition": {
+          "enum": [
+            "covered",
+            "pending",
+            "not-applicable"
+          ]
+        },
+        "condition_refs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "question_refs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "na_reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "risk": {
+          "enum": [
+            "high",
+            "normal"
+          ]
+        },
+        "notes": {
+          "type": "string"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "disposition": {
+                "const": "covered"
+              }
+            },
+            "required": [
+              "disposition"
+            ]
+          },
+          "then": {
+            "required": [
+              "condition_refs"
+            ],
+            "properties": {
+              "condition_refs": {
+                "minItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "disposition": {
+                "const": "pending"
+              }
+            },
+            "required": [
+              "disposition"
+            ]
+          },
+          "then": {
+            "required": [
+              "question_refs"
+            ],
+            "properties": {
+              "question_refs": {
+                "minItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "disposition": {
+                "const": "not-applicable"
+              }
+            },
+            "required": [
+              "disposition"
+            ]
+          },
+          "then": {
+            "required": [
+              "na_reason"
+            ]
+          }
+        }
+      ]
+    },
+    "risk_decision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "risk",
+        "disposition"
+      ],
+      "properties": {
+        "risk": {
+          "enum": [
+            "failure",
+            "authorization",
+            "collection",
+            "consistency",
+            "isolation",
+            "state",
+            "downstream",
+            "copy"
+          ]
+        },
+        "disposition": {
+          "enum": [
+            "covered",
+            "pending",
+            "not-applicable"
+          ]
+        },
+        "condition_refs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "question_refs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "disposition": {
+                "const": "covered"
+              }
+            },
+            "required": [
+              "disposition"
+            ]
+          },
+          "then": {
+            "required": [
+              "condition_refs"
+            ],
+            "properties": {
+              "condition_refs": {
+                "minItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "disposition": {
+                "const": "pending"
+              }
+            },
+            "required": [
+              "disposition"
+            ]
+          },
+          "then": {
+            "required": [
+              "question_refs"
+            ],
+            "properties": {
+              "question_refs": {
+                "minItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "disposition": {
+                "const": "not-applicable"
+              }
+            },
+            "required": [
+              "disposition"
+            ]
+          },
+          "then": {
+            "required": [
+              "reason"
+            ]
+          }
+        }
+      ]
+    },
+    "pattern_decision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["risk","pattern","disposition"],
+      "properties": {
+        "risk": {"enum":["failure","authorization","collection","consistency","isolation","state","downstream","copy"]},
+        "pattern": {"enum":["cancel","fail","retry","duplicate","partial","invisible","visible-not-actionable","interface","parameter","derivation","cardinality","pagination","tie","count","dedup","count-update","batch-retry","stale-response","cross-object","before-after","claim","recover","re-entry","sla","assignment","consumer","copy-clear","attachment-reference","independence","time-history","invalid","version","initial-state"]},
+        "disposition": {"enum":["covered","pending","not-applicable"]},
+        "condition_refs": {"type":"array","items":{"type":"string","minLength":1},"uniqueItems":true},
+        "question_refs": {"type":"array","items":{"type":"string","minLength":1},"uniqueItems":true},
+        "reason": {"type":"string"}
+      },
+      "allOf": [
+        {"if":{"properties":{"disposition":{"const":"covered"}},"required":["disposition"]},"then":{"required":["condition_refs"],"properties":{"condition_refs":{"minItems":1}}}},
+        {"if":{"properties":{"disposition":{"const":"pending"}},"required":["disposition"]},"then":{"required":["question_refs"],"properties":{"question_refs":{"minItems":1}}}},
+        {"if":{"properties":{"disposition":{"const":"not-applicable"}},"required":["disposition"]},"then":{"required":["reason"],"properties":{"reason":{"minLength":1}}}}
+      ]
+    },
+    "operation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "object",
+        "actors",
+        "source_refs",
+        "inventory_refs"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^OP-[A-Z0-9]+(?:-[A-Z0-9]+)*$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "object": {
+          "type": "string",
+          "minLength": 1
+        },
+        "actors": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "entry_points": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "states": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "data": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "collections": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "failures": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "consumers": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "source_refs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "inventory_refs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "risk_profile": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "failure",
+              "authorization",
+              "collection",
+              "consistency",
+              "isolation",
+              "state",
+              "downstream",
+            "copy"
+            ]
+          },
+          "uniqueItems": true
+        },
+        "risk_decisions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/risk_decision"
+          }
+        },
+        "pattern_decisions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/pattern_decision"
+          }
+        },
+        "notes": {
+          "type": "string"
+        }
+      }
+    },
+    "condition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "operation",
+        "family",
+        "condition",
+        "risk",
+        "source_refs",
+        "disposition"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^COND-[A-Z0-9]+(?:-[A-Z0-9]+)*$"
+        },
+        "operation": {
+          "type": "string",
+          "minLength": 1
+        },
+        "operation_ref": {
+          "type": "string",
+          "pattern": "^OP-[A-Z0-9]+(?:-[A-Z0-9]+)*$"
+        },
+        "inventory_refs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^INV-[A-Z0-9]+(?:-[A-Z0-9]+)*$"
+          },
+          "uniqueItems": true
+        },
+        "entry_point": {
+          "type": "string",
+          "minLength": 1
+        },
+        "family": {
+          "enum": [
+            "validation",
+            "failure",
+            "authorization",
+            "state",
+            "collection",
+            "cross-object",
+            "unknown"
+          ]
+        },
+        "condition": {
+          "type": "string",
+          "minLength": 1
+        },
+        "risk": {
+          "enum": [
+            "high",
+            "normal"
+          ]
+        },
+        "source_refs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "disposition": {
+          "enum": [
+            "covered",
+            "pending",
+            "not-applicable"
+          ]
+        },
+        "point_refs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "question_refs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "na_reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "notes": {
+          "type": "string"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "disposition": {
+                "const": "covered"
+              }
+            },
+            "required": [
+              "disposition"
+            ]
+          },
+          "then": {
+            "required": [
+              "point_refs"
+            ],
+            "properties": {
+              "point_refs": {
+                "minItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "disposition": {
+                "const": "pending"
+              }
+            },
+            "required": [
+              "disposition"
+            ]
+          },
+          "then": {
+            "required": [
+              "question_refs"
+            ],
+            "properties": {
+              "question_refs": {
+                "minItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "disposition": {
+                "const": "not-applicable"
+              }
+            },
+            "required": [
+              "disposition"
+            ]
+          },
+          "then": {
+            "required": [
+              "na_reason"
+            ]
+          }
+        }
+      ]
+    },
     "test_point": {
       "type": "object",
       "additionalProperties": false,
@@ -1269,6 +1910,14 @@
           "items": {
             "type": "string",
             "minLength": 1
+          }
+        },
+        "condition_refs": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^COND-[A-Z0-9]+(?:-[A-Z0-9]+)*$"
           }
         },
         "rationale": {
@@ -1434,7 +2083,10 @@
             "runtime_requirements",
             "cases",
             "assertions",
-            "tree"
+            "tree",
+            "conditions",
+            "inventory",
+            "operations"
           ]
         },
         "id": {

@@ -298,6 +298,12 @@ export async function buildDelivery(root, stage = "draft") {
     const bytes = readBytes(p),
       digest = sha256(bytes);
     writeBytes(path.join(stagedState, "design.json"), bytes);
+    if (fs.existsSync(path.join(state, "source-cache")))
+      fs.cpSync(
+        path.join(state, "source-cache"),
+        path.join(stagedState, "source-cache"),
+        { recursive: true },
+      );
     for (const n of names)
       if (existsFile(path.join(root, n)))
         writeBytes(path.join(staging, n), readBytes(path.join(root, n)));

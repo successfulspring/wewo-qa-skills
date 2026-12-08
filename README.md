@@ -1,6 +1,6 @@
 # Wewo QA Skills
 
-面向 Windows 测试电脑的 Codex / Claude Code 插件，当前版本 **0.5.6**。
+面向测试的 Codex / Claude Code 插件，当前版本 **0.6.0**。
 
 | Skill | 职责 |
 | --- | --- |
@@ -8,8 +8,6 @@
 | `wewo-qa-case-executor` | 接收人工 Excel 或 Designer 用例，按实际界面选择浏览器或 Computer Use 执行；稳定重复场景按需沉淀脚本，交付真实结果和证据。 |
 
 模型负责业务分析、测试方法、场景与数据、XMind 分支及集合选择；工具负责材料提取、文件导入导出、一致性检查和执行证据。两个阶段都不要求产品源码。目标界面和自动化路线以实际需求、环境及工具能力为准。
-
-公司项目包括 Rivers Promo 外贸商城、ERP、工单、TMS、WMS、卖家管理、财务管理及玖礼 PC／移动端／小程序。**金额／经济规则、Sage、商城终端客户的用例编写和执行交由人工**，包括相关准备与清理；内部非排除行为仍覆盖。具体边界见[公司测试范围](skills/testing-scope.md)。
 
 ## 一份设计，五份交付物
 
@@ -34,7 +32,7 @@ qa-automation/<artifact-id>/         # 有脚本复用需求时才创建
 
 测试人员可填写澄清表答复，或修改用例表允许编辑的内容。AI 先回读、处理冲突并复审，再更新同一设计和全部视图。新的需求或开发材料同样进入这份设计；开发的“已实现／未实现”描述不自动改变业务预期。草稿不能进入执行，已确认的未知结果和已知未完成工作解决后再交接。完整说明见 [Designer](skills/wewo-qa-case-designer/SKILL.md) 和 [Executor](skills/wewo-qa-case-executor/SKILL.md)。
 
-新设计使用 3.1：先完成可读、可复现的业务用例，执行时再准备工具路线、比较器和证据；准备不足不能执行或判为通过。正常交付复用内置导出回读，不再默认打开 XMind／Excel 做桌面检查。已有 3.0 仍可使用；旧 1.x／2.x 目录先完整保留，用匹配旧工具回读人工修改，再迁移有效编号、业务预期和真实答复，不能只改版本号。历史执行记录保留在原目录；具体见[数据与迁移规则](skills/wewo-qa-case-designer/references/artifact-contract.md)。
+新设计使用 3.9：先完成源材料/原型清单、文档章节清单、操作清单、风险决策和条件台账，再按测试人员的 XMind 习惯组织树和用例。树在叶子前按角色/入口/状态/字段/数据类别/操作/结果路径/下游分支；同一节点下 5 个以上叶子若跨条件或观察面，必须有中间分支，不能把复杂功能压成 `模块 → 功能 → 叶子`。一条用例对应一个准备和一条连续路径；准备、角色、成功与失败/重试、隔离重置或观察时机不同，或跨两个以上操作、超过 5 个叶子时拆用例。每个有全量覆盖的模块至少有一条核心冒烟。每个叶子只验证一个可独立判定的结果，宽泛叶子必须有 atomicity 复核；一个 condition 指向多个叶子时，这些叶子必须共享同一预期结果，否则要拆条件或给出 atomicity 复核。树形/拆例/模块冒烟不合理的，必须有已解决的 structure 复核结论。执行时再准备工具路线、比较器和证据。准备不足、视觉材料未复核或适用风险未决策不能 final/执行。正常交付复用内置导出回读，不再默认打开 XMind／Excel 做桌面检查。已有 3.0–3.8 仍可使用；旧 1.x／2.x 目录先完整保留，用匹配旧工具回读人工修改，再迁移有效编号、业务预期和真实答复，不能只改版本号。历史执行记录保留在原目录；具体见[数据与迁移规则](skills/wewo-qa-case-designer/references/artifact-contract.md)。
 
 人工 Excel 可以直接交给执行 Skill：模型读取实际表格并整理执行记录，保留原始编号、单元格原文、步骤和每项预期，不要求用户重做 Designer、XMind 或三份用例表。缺失预期保留为阻塞，排除业务交人工，其他就绪用例继续；报告明确仅覆盖提供的用例。原有 Designer 产物及修改校验继续保留。
 
@@ -98,7 +96,7 @@ node tooling/package.mjs --smoke <outside-repository>/wewo-qa-skills.zip
 
 打包输出必须是仓库外的新文件。归档只包含运行所需文件；打包后的 README 去掉本维护章节。冒烟测试将实际 ZIP 解压到临时目录，用明确的 Node 路径运行，在空工作目录完成导出回读、人工 Excel 接入、真实合成脚本执行、汇总报告及 PDF 提取；不会给安装包复制 node_modules 或运行 npm。维护侧合成夹具仍使用开发依赖，不能把这一检查当作真实公司业务验收。
 
-`tooling/benchmark.mjs design` 使用 `--baseline`、`--candidate`、`--artifacts`、`--output`、`--repeat` 对两版已打包 Node 工具交替回放同一份设计，保存哈希及耗时并检查基线未变。`tooling/benchmark.mjs ui --capture <json> --output <directory>` 复核合成 UI 的真实 before/after 观测；它只测观测判定，不驱动浏览器，也不产生业务验收通过结论。输入、输出均留在仓库外。不能用导出耗时或合成判定替代模型覆盖质量、Token 成本和实际测试效果评估。
+`tooling/benchmark.mjs design` 使用 `--baseline`、`--candidate`、`--artifacts`、`--output`、`--repeat` 对两版已打包 Node 工具交替回放同一份设计，保存哈希及耗时并检查基线未变。`tooling/benchmark.mjs ui --capture <json> --output <directory>` 复核合成 UI 的真实 before/after 观测；它只测观测判定，不驱动浏览器，也不产生业务验收通过结论。`tooling/quality-benchmark.mjs --root <目录> --output <目录>` 对多份 3.4–3.7 设计统计源清单/操作/条件覆盖、视觉复核、未准备断言，并在有 `human.xmind`/`mapping.csv` 时复用人工映射审计。输入、输出均留在仓库外。不能用导出耗时或合成判定替代模型覆盖质量、Token 成本和实际测试效果评估。
 
 CI 在 Windows 的最低支持版本和当前支持的 Node 24 上验证已提交的运行包，再打包、对解压产物执行冒烟；不会先重建来掩盖仓库中的旧文件。宿主提供校验器时还需分别验证插件和两个 SKILL.md。维护侧校验器自身的环境不是插件运行依赖。普通规则更新无需重建运行工具；CI 不推送仓库、不创建 Tag/Release，也不更新已安装插件。
 

@@ -23,6 +23,10 @@ import {
 } from "./core.mjs";
 import { validateStructure } from "../../skills/wewo-qa-case-designer/scripts/design.mjs";
 import {
+  validateSourceCache,
+  validateSourceSections,
+} from "../../skills/wewo-qa-case-designer/scripts/sources.mjs";
+import {
   isExternal,
   validateInputStructure,
   validateInputFiles,
@@ -192,7 +196,7 @@ export function validateManifest(
     if (duplicates(c.automation.map((a) => a.target_id)).length)
       errors.push(label + ": duplicate automation assessment");
     if (
-      (m.schema_version !== "3.1" &&
+      (!["3.1", "3.2", "3.3", "3.4", "3.5", "3.6", "3.7", "3.8", "3.9"].includes(m.schema_version) &&
         !sameSet(
           c.applicable_targets,
           c.automation.map((a) => a.target_id),
@@ -247,7 +251,10 @@ export function validateManifest(
                 "; reconcile the business baseline before final export",
             );
         }
-      if (a.status !== "pending" && (m.schema_version !== "3.1" || a.check))
+      if (
+        a.status !== "pending" &&
+        (!["3.1", "3.2", "3.3", "3.4", "3.5", "3.6", "3.7", "3.8", "3.9"].includes(m.schema_version) || a.check)
+      )
         errors.push(
           ...checkErrors(a.check).map((e) => label + "/" + a.id + ": " + e),
         );
@@ -325,6 +332,72 @@ export function validateManifest(
       m.cases.flatMap((c) => c.test_point_refs),
     ))
       errors.push(id + ": leaf test point is not covered by any case");
+  const casePoints = new Set(
+    (m.cases ?? []).flatMap((c) => c.test_point_refs ?? []),
+  );
+  const conditionById = byId(m.conditions ?? []),
+    inventoryById = byId(m.inventory ?? []),
+    operationById = byId(m.operations ?? []);
+  for (const condition of m.conditions ?? []) {
+    if (condition.disposition !== "covered") continue;
+    if (
+      !(condition.point_refs ?? []).some(
+        (id) => leaves?.[id] && casePoints.has(id),
+      )
+    )
+      errors.push(
+        condition.id + ": covered condition has no case-backed leaf",
+      );
+    if (m.schema_version === "3.3") {
+      if (!operationById[condition.operation_ref])
+        errors.push(
+          condition.id + ": covered condition has an unknown operation_ref",
+        );
+      for (const ref of condition.inventory_refs ?? [])
+        if (!inventoryById[ref])
+          errors.push(
+            condition.id + ": covered condition has unknown inventory " + ref,
+          );
+    }
+  }
+  for (const item of m.inventory ?? []) {
+    if (item.disposition !== "covered") continue;
+    for (const ref of item.condition_refs ?? []) {
+      const condition = conditionById[ref];
+      if (!condition || condition.disposition !== "covered")
+        errors.push(
+          item.id + ": covered inventory references a non-covered condition " + ref,
+        );
+      else if (
+        !(condition.point_refs ?? []).some(
+          (id) => leaves?.[id] && casePoints.has(id),
+        )
+      )
+        errors.push(
+          item.id + ": covered inventory condition is not case-backed " + ref,
+        );
+    }
+  }
+  for (const op of m.operations ?? [])
+    if (!(m.conditions ?? []).some((c) => c.operation_ref === op.id))
+      errors.push(op.id + ": operation has no linked condition");
+  const knownReviewRefs = new Set([
+    ...(m.tree ? [...walk(m.tree)].map((n) => n.id) : []),
+    ...(m.cases ?? []).map((c) => c.id),
+    ...(m.conditions ?? []).map((c) => c.id),
+    ...(m.inventory ?? []).map((i) => i.id),
+    ...(m.operations ?? []).map((o) => o.id),
+    ...(m.questions ?? []).map((q) => q.id),
+    ...(m.decisions ?? []).map((d) => d.id),
+    ...(m.sources ?? []).flatMap((s) => [
+      s.id,
+      ...(s.excerpts ?? []).map((e) => s.id + "#" + e.anchor),
+    ]),
+  ]);
+  for (const finding of m.review?.findings ?? [])
+    for (const ref of finding.scope_refs ?? [])
+      if (!knownReviewRefs.has(ref))
+        errors.push(finding.id + ": unknown review scope " + ref);
   for (const id of difference(
     Object.keys(requirements),
     m.cases.flatMap((c) => [
@@ -344,6 +417,11 @@ export async function validateManifestFile(p, options = {}) {
     const m = loadJson(p);
     validateManifest(m, options);
     if (isExternal(m)) await validateInputFiles(m, p);
+    else
+      fail([
+        ...validateSourceCache(m, path.dirname(p)),
+        ...validateSourceSections(m, path.dirname(p)),
+      ]);
     return m;
   });
 }

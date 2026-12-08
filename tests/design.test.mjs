@@ -5,6 +5,12 @@ import path from "node:path";
 import {
   fixture,
   businessFixture,
+  coverageFixture,
+  basisFixture,
+  riskFixture,
+  atomicityFixture,
+  patternFixture,
+  structureFixture,
   preparationChanges,
   temp,
   artifactSet,
@@ -25,6 +31,7 @@ import {
 } from "../tooling/runtime/core.mjs";
 import {
   loadExcel,
+  metaRows,
   ExcelJS,
   workbookBytes,
   readZip,
@@ -37,6 +44,11 @@ import {
   mergeDesignChanges,
   designCounts,
   normalize,
+  atomicityCandidates,
+  conditionAtomicityCandidates,
+  treeStructure,
+  caseBundlingCandidates,
+  smokeModuleGaps,
 } from "../skills/wewo-qa-case-designer/scripts/design.mjs";
 import {
   renderCaseWorkbooks,
@@ -340,6 +352,482 @@ for (const [name, mutate] of Object.entries(badDesigns))
       assert.throws(() => validateManifest(d));
     }),
   );
+
+const badCoverageDesigns = {
+  "duplicate condition": (d) => d.conditions.push(clone(d.conditions[0])),
+  "unknown condition anchor": (d) =>
+    (d.conditions[0].source_refs = ["SRC-001#missing"]),
+  "covered condition without points": (d) =>
+    delete d.conditions[0].point_refs,
+  "covered condition point is a group": (d) =>
+    (d.conditions[0].point_refs = ["TP-LOGIN"]),
+  "leaf without condition refs": (d) =>
+    delete d.tree.children[0].children[2].condition_refs,
+  "unknown condition ref": (d) =>
+    d.tree.children[0].children[0].condition_refs.push("COND-MISSING"),
+  "leaf does not reference its condition": (d) =>
+    (d.tree.children[0].children[5].condition_refs = []),
+  "high-risk NA without review": (d) =>
+    (d.review.findings = d.review.findings.filter(
+      (f) => f.id !== "REV-COV-AUTH",
+    )),
+  "pending condition at final": (d) => {
+    const c = d.conditions.find((x) => x.id === "COND-LOGIN-AUTH-NA");
+    c.disposition = "pending";
+    c.question_refs = ["Q-RU002-01"];
+    delete c.na_reason;
+  },
+  "unreferenced included excerpt": (d) => {
+    d.sources[0].excerpts.push({
+      anchor: "未覆盖摘录",
+      content: "这条摘录没有被条件、决定、排除或叶子引用。",
+    });
+  },
+  "unknown review scope": (d) => {
+    d.review.findings.push({
+      id: "REV-UNKNOWN-SCOPE",
+      category: "coverage",
+      scope_refs: ["TP-MISSING"],
+      description: "unknown scope",
+      status: "resolved",
+      resolution: "unknown scope",
+    });
+  },
+};
+for (const [name, mutate] of Object.entries(badCoverageDesigns))
+  test("reject coverage design: " + name, () =>
+    operation(async () => {
+      const d = coverageFixture();
+      mutate(d);
+      assert.throws(() => validateManifest(d));
+    }),
+  );
+
+test("schema 3.2 coverage ledger validates and counts", () =>
+  operation(async () => {
+    const d = coverageFixture();
+    validateManifest(d, { final: false });
+    const counts = designCounts(d);
+    assert.equal(counts.conditions, 6);
+    assert.equal(counts.conditions_covered, 4);
+    assert.equal(counts.conditions_not_applicable, 2);
+    assert.equal(counts.high_risk_conditions, 5);
+    assert.equal(counts.high_risk_covered, 3);
+    assert.equal(counts.high_risk_ratio, 0.6);
+    assert.equal(counts.orphan_leaves, 0);
+  }));
+
+test("review findings may reference the root or a business group", () =>
+  operation(async () => {
+    const d = coverageFixture();
+    d.review.findings.push({
+      id: "REV-ROOT",
+      category: "coverage",
+      scope_refs: ["TP-ROOT", "TP-LOGIN"],
+      description: "whole-scope review",
+      status: "resolved",
+      resolution: "reviewed the whole requirement",
+    });
+    validateManifest(d, { final: false });
+  }));
+
+test("condition ledger does not require every family for every operation", () =>
+  operation(async () => {
+    const d = coverageFixture();
+    const allLeaves = [];
+    const walk = (n) => {
+      if (!(n.children ?? []).length) allLeaves.push(n.id);
+      (n.children ?? []).forEach(walk);
+    };
+    walk(d.tree);
+    d.conditions = [
+      {
+        ...d.conditions.find((c) => c.id === "COND-LOGIN-CROSS"),
+        point_refs: allLeaves,
+      },
+    ];
+    const setRefs = (n) => {
+      if (!(n.children ?? []).length) n.condition_refs = ["COND-LOGIN-CROSS"];
+      (n.children ?? []).forEach(setRefs);
+    };
+    setRefs(d.tree);
+    d.decisions[0].source_refs = ["SRC-001#安全保护"];
+    d.review.findings = [];
+    validateManifest(d, { final: false });
+  }));
+
+const badBasisDesigns = {
+  "condition without operation_ref": (d) => {
+    delete d.conditions[0].operation_ref;
+  },
+  "condition without inventory_refs": (d) => {
+    delete d.conditions[0].inventory_refs;
+  },
+  "inventory covered without condition link": (d) => {
+    d.inventory[0].condition_refs = [];
+  },
+  "operation without condition": (d) => {
+    d.operations.push({
+      id: "OP-ORPHAN",
+      name: "孤立操作",
+      object: "对象",
+      actors: ["用户"],
+      source_refs: ["SRC-001#正常登录流程"],
+      inventory_refs: ["INV-NORMAL"],
+    });
+  },
+  "pending visual inventory at final": (d) => {
+    d.inventory.push({
+      id: "INV-IMAGE",
+      kind: "image",
+      source_refs: ["SRC-001#正常登录流程"],
+      content: "原型截图",
+      asset_ref: "missing.png",
+      review_status: "pending",
+      disposition: "covered",
+      condition_refs: ["COND-LOGIN-CROSS"],
+      risk: "high",
+    });
+  },
+  "high-risk inventory NA without finding": (d) => {
+    d.inventory.push({
+      id: "INV-NA",
+      kind: "rule",
+      source_refs: ["SRC-001#正常登录流程"],
+      content: "不适用规则",
+      review_status: "reviewed",
+      disposition: "not-applicable",
+      na_reason: "不适用",
+      risk: "high",
+    });
+  },
+};
+for (const [name, mutate] of Object.entries(badBasisDesigns))
+  test("reject basis design: " + name, () =>
+    operation(async () => {
+      const d = basisFixture();
+      mutate(d);
+      assert.throws(() => validateManifest(d, { final: true }));
+    }),
+  );
+
+test("schema 3.3 inventory and operations validate", () =>
+  operation(async () => {
+    const d = basisFixture();
+    validateManifest(d, { final: true });
+    const counts = designCounts(d);
+    assert.equal(counts.inventory_total, 3);
+    assert.equal(counts.operations_total, 1);
+    assert.equal(counts.operations_with_conditions, 1);
+  }));
+
+const badRiskDesigns = {
+  "missing failure risk decision": (d) => {
+    d.operations[0].risk_decisions = d.operations[0].risk_decisions.filter(
+      (decision) => decision.risk !== "failure",
+    );
+  },
+  "covered risk with unknown condition": (d) => {
+    d.operations[0].risk_decisions[0].condition_refs = ["COND-MISSING"];
+  },
+  "covered risk with another operation condition": (d) => {
+    d.operations[0].risk_decisions[0].condition_refs = ["COND-LOGIN-CROSS"];
+    d.conditions
+      .find((c) => c.id === "COND-LOGIN-CROSS")
+      .operation_ref = "OP-OTHER";
+  },
+  "pending risk without question": (d) => {
+    d.operations[0].risk_decisions.push({
+      risk: "collection",
+      disposition: "pending",
+    });
+    d.operations[0].collections = ["任务列表"];
+  },
+  "NA failure with declared failure factor": (d) => {
+    d.operations[0].risk_decisions[0] = {
+      risk: "failure",
+      disposition: "not-applicable",
+      reason: "不适用",
+    };
+    d.operations[0].failures = ["提交失败"];
+  },
+  "collection operation missing collection decision": (d) => {
+    d.operations[0].risk_profile = ["failure", "authorization", "collection"];
+  },
+};
+for (const [name, mutate] of Object.entries(badRiskDesigns))
+  test("reject risk design: " + name, () =>
+    operation(async () => {
+      const d = riskFixture();
+      mutate(d);
+      assert.throws(() => validateManifest(d, { final: true }));
+    }),
+  );
+
+test("schema 3.4 risk decisions validate", () =>
+  operation(async () => {
+    const d = riskFixture();
+    validateManifest(d, { final: true });
+    const counts = designCounts(d);
+    assert.equal(counts.operations_with_risk_decisions, 1);
+    assert.equal(counts.risk_decisions_total, 2);
+    assert.equal(counts.risk_decisions_covered, 1);
+    assert.equal(counts.risk_decisions_not_applicable, 1);
+  }));
+
+test("schema 3.5 broad leaf requires atomicity review", () =>
+  operation(async () => {
+    const d = atomicityFixture();
+    const walk = (n, out = []) => {
+      out.push(n);
+      (n.children ?? []).forEach((c) => walk(c, out));
+      return out;
+    };
+    assert.equal(
+      atomicityCandidates(walk(d.tree).filter((n) => !(n.children ?? []).length))
+        .length,
+      1,
+    );
+    assert.throws(() => validateManifest(d, { final: true }));
+  }));
+
+test("schema 3.5 resolved atomicity finding allows a reviewed leaf", () =>
+  operation(async () => {
+    const d = atomicityFixture();
+    d.review.findings.push({
+      id: "REV-ATOMIC",
+      category: "atomicity",
+      scope_refs: ["TP-LOGIN-SUCCESS"],
+      description: "检查该叶子是否应拆分",
+      status: "resolved",
+      resolution: "同一页面同一次观察记录两个结果，保留为一个叶子。",
+    });
+    validateManifest(d, { final: true });
+    const counts = designCounts(d);
+    assert.equal(counts.atomicity_candidates, 1);
+    assert.equal(counts.atomicity_reviewed, 1);
+  }));
+
+test("schema 3.7 condition with distinct outcomes requires atomicity review", () =>
+  operation(async () => {
+    const d = riskFixture();
+    d.schema_version = "3.7";
+    assert.throws(() => validateManifest(d, { final: true }));
+  }));
+
+test("schema 3.7 resolved condition atomicity findings pass", () =>
+  operation(async () => {
+    const d = riskFixture();
+    d.schema_version = "3.7";
+    const walk = (n, out = []) => {
+      out.push(n);
+      (n.children ?? []).forEach((c) => walk(c, out));
+      return out;
+    };
+    const leaves = walk(d.tree).filter((n) => !(n.children ?? []).length);
+    for (const condition of conditionAtomicityCandidates(d.conditions, {
+      ...Object.fromEntries(leaves.map((leaf) => [leaf.id, leaf])),
+    }))
+      d.review.findings.push({
+        id: "REV-COND-" + condition.id,
+        category: "atomicity",
+        scope_refs: [condition.id],
+        description: "检查条件是否应拆分",
+        status: "resolved",
+        resolution: "同一条件的多个观察保留在一个条件内。",
+      });
+    for (const leaf of atomicityCandidates(leaves))
+      d.review.findings.push({
+        id: "REV-LEAF-" + leaf.id,
+        category: "atomicity",
+        scope_refs: [leaf.id],
+        description: "检查叶子是否应拆分",
+        status: "resolved",
+        resolution: "同一观察保留在一个叶子内。",
+      });
+    validateManifest(d, { final: true });
+    const counts = designCounts(d);
+    assert.ok(counts.condition_atomicity_candidates > 0);
+    assert.equal(
+      counts.condition_atomicity_reviewed,
+      counts.condition_atomicity_candidates,
+    );
+  }));
+
+test("schema 3.8 covered risk requires all applicable pattern decisions", () =>
+  operation(async () => {
+    const d = patternFixture();
+    d.operations[0].pattern_decisions = d.operations[0].pattern_decisions.filter(
+      (decision) => decision.pattern !== "duplicate",
+    );
+    assert.throws(() => validateManifest(d, { final: true }));
+  }));
+
+test("schema 3.8 pattern decisions validate", () =>
+  operation(async () => {
+    const d = patternFixture();
+    validateManifest(d, { final: true });
+    const counts = designCounts(d);
+    assert.equal(counts.pattern_decisions_total, 5);
+    assert.equal(counts.pattern_decisions_covered, 1);
+    assert.equal(counts.pattern_decisions_not_applicable, 4);
+  }));
+
+test("schema 3.9 deep feature groups validate and expose tree shape", () =>
+  operation(async () => {
+    const d = structureFixture();
+    validateManifest(d, { final: true });
+    const counts = designCounts(d);
+    assert.equal(counts.tree_depth, 4);
+    assert.equal(counts.flat_groups, 0);
+    assert.equal(counts.average_leaves_per_case, 2.33);
+    assert.equal(counts.smoke_modules_total, 1);
+    assert.equal(counts.smoke_modules_covered, 1);
+    assert.equal(counts.case_bundling_candidates, 0);
+  }));
+
+test("schema 3.9 flat feature requires branches or a structure finding", () =>
+  operation(async () => {
+    const d = patternFixture();
+    d.schema_version = "3.9";
+    const groups = treeStructure(d.tree, d.conditions).flat_groups;
+    assert.equal(groups.length, 1);
+    assert.equal(groups[0].id, "TP-LOGIN");
+    assert.throws(
+      () => validateManifest(d, { final: true }),
+      /branch by condition\/aspect/,
+    );
+    d.review.findings.push({
+      id: "REV-STRUCT-FLAT",
+      category: "structure",
+      scope_refs: ["TP-LOGIN"],
+      description: "检查该模块是否应增加中间分支",
+      status: "resolved",
+      resolution: "登录是单一简单表单，保留一层分组。",
+    });
+    validateManifest(d, { final: true });
+  }));
+
+test("schema 3.9 module without smoke requires a deliberate finding", () =>
+  operation(async () => {
+    const d = structureFixture();
+    for (const c of d.cases)
+      c.suite_membership = c.suite_membership.filter((s) => s !== "smoke");
+    assert.equal(smokeModuleGaps(d.tree, d.cases)[0].id, "TP-LOGIN");
+    assert.throws(
+      () => validateManifest(d, { final: true }),
+      /no smoke case/,
+    );
+    d.review.findings.push({
+      id: "REV-STRUCT-SMOKE",
+      category: "structure",
+      scope_refs: ["TP-LOGIN"],
+      description: "确认该模块无需冒烟用例",
+      status: "resolved",
+      resolution: "本模块在本迭代无变更且没有可独立执行的核心入口。",
+    });
+    validateManifest(d, { final: true });
+  }));
+
+test("schema 3.9 case bundling and smoke helpers detect coarse cases", () => {
+  const d = structureFixture(),
+    leaves = [...walkTree(d.tree)].filter((n) => !(n.children ?? []).length),
+    leavesById = Object.fromEntries(leaves.map((n) => [n.id, n])),
+    bundled = caseBundlingCandidates(
+      [
+        {
+          id: "QA-BUNDLE-001",
+          title: "一次走完全部登录场景",
+          test_point_refs: leaves.slice(0, 6).map((n) => n.id),
+        },
+      ],
+      leavesById,
+      d.conditions,
+    );
+  assert.equal(bundled.length, 1);
+  assert.ok(bundled[0].reasons.includes("leaves=6"));
+  assert.equal(smokeModuleGaps(d.tree, d.cases).length, 0);
+});
+function walkTree(node, out = []) {
+  out.push(node);
+  (node.children ?? []).forEach((child) => walkTree(child, out));
+  return out;
+}
+
+test("schema 3.2 condition changes preserve IDs and leaf links", () =>
+  operation(async () => {
+    const d = coverageFixture();
+    const { candidate } = mergeDesignChanges(d, [
+      {
+        op: "add",
+        collection: "conditions",
+        value: {
+          id: "COND-LOGIN-VALIDATION-EMPTY",
+          operation: "会员登录",
+          family: "validation",
+          condition: "空密码提交被拒绝",
+          risk: "normal",
+          source_refs: ["SRC-001#输入校验"],
+          disposition: "covered",
+          point_refs: ["TP-LOGIN-PASSWORD-REQUIRED"],
+        },
+      },
+      {
+        op: "update",
+        collection: "tree",
+        id: "TP-LOGIN-PASSWORD-REQUIRED",
+        value: {
+          condition_refs: [
+            "COND-LOGIN-VALIDATION",
+            "COND-LOGIN-VALIDATION-EMPTY",
+          ],
+        },
+      },
+    ]);
+    validateManifest(candidate, { final: false });
+    assert.ok(
+      candidate.conditions.some(
+        (c) => c.id === "COND-LOGIN-VALIDATION-EMPTY",
+      ),
+    );
+  }));
+
+test("schema 3.3 workbook stores inventory coverage metadata", async (t) => {
+  const d = basisFixture(),
+    root = temp(t),
+    p = path.join(root, ".qa-state/design.json");
+  d.stage = "draft";
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  writeJson(p, d);
+  await renderCaseWorkbooks(p, { draft: true });
+  await validateCaseWorkbooks(p, { draft: true });
+  const book = await loadExcel(path.join(root, "test-cases.full.xlsx")),
+    coverage = metaRows(book)
+      .filter((r) => r[0] === "coverage")
+      .map((r) => r[1])
+      .join("");
+  assert.match(coverage, /"inventory_total":3/);
+  assert.match(coverage, /"operations_total":1/);
+  assert.match(coverage, /"visual_inventory_reviewed":0/);
+});
+
+test("schema 3.2 workbook stores hidden coverage metadata", async (t) => {
+  const d = coverageFixture(),
+    root = temp(t),
+    p = path.join(root, ".qa-state/design.json");
+  d.stage = "draft";
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  writeJson(p, d);
+  await renderCaseWorkbooks(p, { draft: true });
+  await validateCaseWorkbooks(p, { draft: true });
+  const book = await loadExcel(path.join(root, "test-cases.full.xlsx")),
+    coverage = metaRows(book)
+      .filter((r) => r[0] === "coverage")
+      .map((r) => r[1])
+      .join("");
+  assert.match(coverage, /"conditions":6/);
+  assert.match(coverage, /"high_risk_ratio":0.6/);
+});
 for (const language of ["zh-CN", "en"])
   test(
     language +

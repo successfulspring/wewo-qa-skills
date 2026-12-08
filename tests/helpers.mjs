@@ -37,6 +37,316 @@ export function businessFixture() {
   }
   return d;
 }
+export function coverageFixture() {
+  const d = businessFixture();
+  d.schema_version = "3.2";
+  const nodes = new Map();
+  const walk = (n) => {
+    nodes.set(n.id, n);
+    (n.children ?? []).forEach(walk);
+  };
+  walk(d.tree);
+  const refs = {
+    "TP-LOGIN-SUCCESS": ["COND-LOGIN-CROSS"],
+    "TP-LOGIN-NICKNAME": ["COND-LOGIN-CROSS"],
+    "TP-LOGIN-LOCKOUT": ["COND-LOGIN-FAILURE", "COND-LOGIN-STATE"],
+    "TP-LOGIN-LOCKED-RETRY": ["COND-LOGIN-FAILURE", "COND-LOGIN-STATE"],
+    "TP-LOGIN-PASSWORD-REQUIRED": ["COND-LOGIN-VALIDATION"],
+    "TP-LOGIN-STAY": ["COND-LOGIN-VALIDATION"],
+    "TP-LOGIN-NOSESSION": ["COND-LOGIN-VALIDATION"],
+  };
+  for (const [id, condition_refs] of Object.entries(refs))
+    nodes.get(id).condition_refs = condition_refs;
+  d.conditions = [
+    {
+      id: "COND-LOGIN-VALIDATION",
+      operation: "会员登录",
+      family: "validation",
+      condition: "缺少密码或凭据无效时停留在登录页且不建立会话",
+      risk: "normal",
+      source_refs: ["SRC-001#输入校验"],
+      disposition: "covered",
+      point_refs: [
+        "TP-LOGIN-PASSWORD-REQUIRED",
+        "TP-LOGIN-STAY",
+        "TP-LOGIN-NOSESSION",
+      ],
+    },
+    {
+      id: "COND-LOGIN-FAILURE",
+      operation: "会员登录",
+      family: "failure",
+      condition: "连续失败达到阈值后锁定并拒绝继续登录",
+      risk: "high",
+      source_refs: ["SRC-001#安全保护", "DEC-001"],
+      disposition: "covered",
+      point_refs: ["TP-LOGIN-LOCKOUT", "TP-LOGIN-LOCKED-RETRY"],
+    },
+    {
+      id: "COND-LOGIN-STATE",
+      operation: "会员登录",
+      family: "state",
+      condition: "账号从正常状态进入锁定状态，锁定期内保持拒绝",
+      risk: "high",
+      source_refs: ["DEC-001"],
+      disposition: "covered",
+      point_refs: ["TP-LOGIN-LOCKOUT", "TP-LOGIN-LOCKED-RETRY"],
+    },
+    {
+      id: "COND-LOGIN-CROSS",
+      operation: "会员登录",
+      family: "cross-object",
+      condition: "成功登录后会员首页显示本次账号的昵称",
+      risk: "high",
+      source_refs: ["SRC-001#正常登录流程"],
+      disposition: "covered",
+      point_refs: ["TP-LOGIN-SUCCESS", "TP-LOGIN-NICKNAME"],
+    },
+    {
+      id: "COND-LOGIN-AUTH-NA",
+      operation: "会员登录",
+      family: "authorization",
+      condition: "登录页不涉及角色或数据归属授权",
+      risk: "high",
+      source_refs: ["SRC-001#正常登录流程"],
+      disposition: "not-applicable",
+      na_reason: "本合成需求只验证凭据登录，未定义角色或数据归属授权。",
+    },
+    {
+      id: "COND-LOGIN-COLLECTION-NA",
+      operation: "会员登录",
+      family: "collection",
+      condition: "登录页不展示集合、分页或排序",
+      risk: "high",
+      source_refs: ["SRC-001#正常登录流程"],
+      disposition: "not-applicable",
+      na_reason: "登录页是单表单，不存在集合、分页或排序行为。",
+    },
+  ];
+  for (const c of d.cases)
+    for (const a of c.assertions) {
+      a.required_evidence = [];
+      a.check = {
+        kind: "equals",
+        expected_value: a.expected,
+        timing: "After the indicated step completes.",
+      };
+    }
+  d.review.findings = [
+    {
+      id: "REV-COV-AUTH",
+      category: "coverage",
+      scope_refs: ["COND-LOGIN-AUTH-NA"],
+      description: "确认授权族对登录操作不适用。",
+      status: "resolved",
+      resolution: "合成需求只定义凭据登录，不涉及角色或数据归属授权。",
+    },
+    {
+      id: "REV-COV-COLLECTION",
+      category: "coverage",
+      scope_refs: ["COND-LOGIN-COLLECTION-NA"],
+      description: "确认集合族对登录页不适用。",
+      status: "resolved",
+      resolution: "登录页为单表单，没有集合、分页或排序行为。",
+    },
+  ];
+  return d;
+}
+export function basisFixture() {
+  const d = coverageFixture();
+  d.schema_version = "3.3";
+  d.operations = [
+    {
+      id: "OP-LOGIN",
+      name: "会员登录",
+      object: "会员账号",
+      actors: ["会员"],
+      entry_points: ["登录页"],
+      source_refs: ["SRC-001#正常登录流程"],
+      inventory_refs: ["INV-NORMAL", "INV-SECURITY", "INV-VALIDATION"],
+    },
+  ];
+  d.inventory = [
+    {
+      id: "INV-NORMAL",
+      kind: "text",
+      source_refs: ["SRC-001#正常登录流程"],
+      content: "有效会员完成登录并进入会员首页。",
+      review_status: "reviewed",
+      disposition: "covered",
+      condition_refs: ["COND-LOGIN-CROSS"],
+      risk: "high",
+    },
+    {
+      id: "INV-SECURITY",
+      kind: "text",
+      source_refs: ["SRC-001#安全保护"],
+      content: "连续五次失败后锁定十五分钟。",
+      review_status: "reviewed",
+      disposition: "covered",
+      condition_refs: ["COND-LOGIN-FAILURE", "COND-LOGIN-STATE"],
+      risk: "high",
+    },
+    {
+      id: "INV-VALIDATION",
+      kind: "text",
+      source_refs: ["SRC-001#输入校验"],
+      content: "密码为空时显示必填提示并停留在登录页。",
+      review_status: "reviewed",
+      disposition: "covered",
+      condition_refs: ["COND-LOGIN-VALIDATION"],
+      risk: "normal",
+    },
+  ];
+  const inventoryByCondition = {
+    "COND-LOGIN-VALIDATION": ["INV-VALIDATION"],
+    "COND-LOGIN-FAILURE": ["INV-SECURITY"],
+    "COND-LOGIN-STATE": ["INV-SECURITY"],
+    "COND-LOGIN-CROSS": ["INV-NORMAL"],
+  };
+  d.conditions = d.conditions
+    .filter((c) => inventoryByCondition[c.id])
+    .map((c) => ({
+      ...c,
+      operation_ref: "OP-LOGIN",
+      inventory_refs: inventoryByCondition[c.id],
+    }));
+  d.review.findings = [];
+  return d;
+}
+export function riskFixture() {
+  const d = basisFixture();
+  d.schema_version = "3.4";
+  d.operations[0].risk_profile = ["failure", "authorization"];
+  d.operations[0].risk_decisions = [
+    {
+      risk: "failure",
+      disposition: "covered",
+      condition_refs: ["COND-LOGIN-FAILURE", "COND-LOGIN-STATE"],
+    },
+    {
+      risk: "authorization",
+      disposition: "not-applicable",
+      reason: "登录页只验证凭据，不涉及角色或数据归属授权。",
+    },
+  ];
+  return d;
+}
+export function atomicityFixture() {
+  const d = riskFixture();
+  d.schema_version = "3.5";
+  const node = (() => {
+    const walk = (n) => {
+      if (n.id === "TP-LOGIN-SUCCESS") return n;
+      for (const c of n.children ?? []) {
+        const hit = walk(c);
+        if (hit) return hit;
+      }
+      return null;
+    };
+    return walk(d.tree);
+  })();
+  node.title = "登录后页面正常显示";
+  node.verification.expected = "会员首页可见；昵称正确";
+  for (const c of d.cases)
+    for (const a of c.assertions)
+      if ((a.test_point_refs ?? []).includes("TP-LOGIN-SUCCESS")) {
+        a.expected = node.verification.expected;
+        if (a.check) a.check.expected_value = node.verification.expected;
+      }
+  return d;
+}
+export function patternFixture() {
+  const d = riskFixture();
+  d.schema_version = "3.8";
+  const walk = (n, out = []) => {
+    out.push(n);
+    (n.children ?? []).forEach((c) => walk(c, out));
+    return out;
+  };
+  const leaves = walk(d.tree).filter((n) => !(n.children ?? []).length);
+  for (const leaf of leaves)
+    d.review.findings.push({
+      id: "REV-LEAF-" + leaf.id,
+      category: "atomicity",
+      scope_refs: [leaf.id],
+      description: "检查叶子是否应拆分",
+      status: "resolved",
+      resolution: "保留为一个观察。",
+    });
+  for (const condition of d.conditions)
+    d.review.findings.push({
+      id: "REV-COND-" + condition.id,
+      category: "atomicity",
+      scope_refs: [condition.id],
+      description: "检查条件是否应拆分",
+      status: "resolved",
+      resolution: "保留为一个条件。",
+    });
+  d.operations[0].pattern_decisions = [
+    {
+      risk: "failure",
+      pattern: "cancel",
+      disposition: "not-applicable",
+      reason: "登录页无取消流程",
+    },
+    {
+      risk: "failure",
+      pattern: "fail",
+      disposition: "covered",
+      condition_refs: ["COND-LOGIN-FAILURE"],
+    },
+    {
+      risk: "failure",
+      pattern: "retry",
+      disposition: "not-applicable",
+      reason: "登录失败由用户重新提交",
+    },
+    {
+      risk: "failure",
+      pattern: "duplicate",
+      disposition: "not-applicable",
+      reason: "登录无创建型重复副作用",
+    },
+    {
+      risk: "failure",
+      pattern: "partial",
+      disposition: "not-applicable",
+      reason: "登录为原子动作",
+    },
+  ];
+  return d;
+}
+export function structureFixture() {
+  const d = patternFixture();
+  d.schema_version = "3.9";
+  const module = d.tree.children[0],
+    node = Object.fromEntries(module.children.map((n) => [n.id, n])),
+    group = (id, title, ids) => ({
+      id,
+      title,
+      kind: "feature",
+      status: "confirmed",
+      trace_refs: [],
+      children: ids.map((key) => node[key]),
+    });
+  module.children = [
+    group("TP-LOGIN-NORMAL", "正常登录", [
+      "TP-LOGIN-SUCCESS",
+      "TP-LOGIN-NICKNAME",
+    ]),
+    group("TP-LOGIN-LOCK", "失败锁定", [
+      "TP-LOGIN-LOCKOUT",
+      "TP-LOGIN-LOCKED-RETRY",
+    ]),
+    group("TP-LOGIN-VALIDATION-GROUP", "必填校验", [
+      "TP-LOGIN-PASSWORD-REQUIRED",
+      "TP-LOGIN-STAY",
+      "TP-LOGIN-NOSESSION",
+    ]),
+  ];
+  return d;
+}
 export function preparationChanges(prepared) {
   return [
     ...prepared.runtime_requirements.map((value) => ({

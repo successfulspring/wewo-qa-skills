@@ -1,5 +1,13 @@
 # Source intake and completeness
 
+Read when: phase 0 starts, before explaining the business or authoring any inventory.
+
+Outputs: complete source inventory, visual review status, anchors, assets and company-scope classification.
+
+Do not proceed until: every included image/table/structural segment is reviewed or explicitly unreadable; excluded clauses are recorded.
+
+Next: [clarify](clarify.md).
+
 Apply [company scope](../../testing-scope.md) at clause level while reading. Preserve mixed sources and their anchors; classify economic, Sage and commerce-customer clauses as excluded human handoff instead of extracting test oracles. Keep eligible internal clauses from the same document. Never use a project name or a numeric field alone as the classifier.
 
 ## Inventory before interpretation
@@ -17,6 +25,8 @@ Use requirement evidence without inspecting product source. Source inventory cov
 Use the bundled `extract-source` for local XMind (XML/JSON), OOXML Word/PowerPoint/Excel, PDF, text/Markdown/HTML and images. It preserves text/structural anchors and embedded images, and explicitly flags visual content needing review. It does not perform OCR or infer arrows, layout or business rules. Inspect the original layout with available document/browser/visual tools; transcribe images and tables with row/column meaning and verify ambiguous characters. Preserve the segment anchor and asset reference after visual interpretation.
 
 For PDF and Office layouts, inspect every relevant page/slide/table and floating object. For Excel, inspect merged headers, comments, formulas and drawings; a misleading stored sheet dimension must not truncate reading. For XMind, read all sheets, detached branches, notes, labels, relationships, summaries, boundaries, links and pictures. Hierarchy alone can omit the relationship rule.
+
+For every included image, table or structural page, create a visual inventory item with the exact labels, columns, rows, controls, default/disabled states, empty/loading/error states, pagination, annotations and data examples that affect the test. Store the extracted asset path/hash and a `review_status` of reviewed, pending or unreadable. A one-line “prototype shows a dialog” summary is not a visual review and cannot be marked read. Attach the source-cache hash to the source entry so a later change invalidates the reading.
 
 For authenticated URLs, prefer available authorized connectors or an authenticated browser. Follow the full document, expanded sections, embedded tables/pictures and child requirement pages; record stable section anchors and retrieval revision. A login screen, document shell, title, preview snippet or search result is not the document. In lazy-loaded or virtualized documents, scroll through the relevant sections and retain their content cumulatively: a snapshot at the beginning or end may omit everything outside the visible region. Reconcile the collected sections with the document outline before declaring reading complete.
 

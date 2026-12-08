@@ -131,6 +131,69 @@ export function modulePaths(d) {
   if (d?.tree) visit(d.tree, []);
   return result;
 }
+function coverageSummary(m) {
+  const conditions = m.conditions ?? [],
+    inventory = m.inventory ?? [],
+    operations = m.operations ?? [],
+    highRisk = conditions.filter((c) => c.risk === "high"),
+    highRiskCovered = highRisk.filter((c) => c.disposition === "covered"),
+    visual = inventory.filter((i) => ["image", "table"].includes(i.kind)),
+    summary = {
+      conditions: conditions.length,
+      covered: conditions.filter((c) => c.disposition === "covered").length,
+      pending: conditions.filter((c) => c.disposition === "pending").length,
+      not_applicable: conditions.filter(
+        (c) => c.disposition === "not-applicable",
+      ).length,
+      high_risk: highRisk.length,
+      high_risk_covered: highRiskCovered.length,
+      high_risk_ratio: highRisk.length
+        ? Math.round((highRiskCovered.length / highRisk.length) * 10000) /
+          10000
+        : null,
+    };
+  if (!["3.3", "3.4", "3.5", "3.6", "3.7", "3.8", "3.9"].includes(m.schema_version)) return summary;
+  const riskDecisions = operations.flatMap((op) => op.risk_decisions ?? []);
+  return {
+    ...summary,
+    inventory_total: inventory.length,
+    inventory_covered: inventory.filter((i) => i.disposition === "covered")
+      .length,
+    inventory_pending: inventory.filter((i) => i.disposition === "pending")
+      .length,
+    inventory_not_applicable: inventory.filter(
+      (i) => i.disposition === "not-applicable",
+    ).length,
+    operations_total: operations.length,
+    operations_with_conditions: operations.filter((op) =>
+      conditions.some((c) => c.operation_ref === op.id),
+    ).length,
+    visual_inventory_total: visual.length,
+    visual_inventory_reviewed: visual.filter(
+      (i) => i.review_status === "reviewed",
+    ).length,
+    visual_inventory_unreadable: visual.filter(
+      (i) => i.review_status === "unreadable",
+    ).length,
+    ...(["3.4", "3.5", "3.6", "3.7", "3.8", "3.9"].includes(m.schema_version)
+      ? {
+          operations_with_risk_decisions: operations.filter(
+            (op) => (op.risk_decisions ?? []).length,
+          ).length,
+          risk_decisions_total: riskDecisions.length,
+          risk_decisions_covered: riskDecisions.filter(
+            (decision) => decision.disposition === "covered",
+          ).length,
+          risk_decisions_pending: riskDecisions.filter(
+            (decision) => decision.disposition === "pending",
+          ).length,
+          risk_decisions_not_applicable: riskDecisions.filter(
+            (decision) => decision.disposition === "not-applicable",
+          ).length,
+        }
+      : {}),
+  };
+}
 function metadata(book, rows, payloads) {
   const sheet = book.addWorksheet("_baseline", { state: "veryHidden" });
   for (const [key, value] of Object.entries(payloads))
@@ -388,7 +451,7 @@ export async function renderCaseWorkbook(
       ["paths_sha256", sha256(pathsPayload)],
       ["design_sha256", sha256(design)],
     ],
-    { payload, paths: pathsPayload, design },
+    { payload, paths: pathsPayload, design, coverage: canonical(coverageSummary(m)) },
   );
   return workbookBytes(book);
 }
@@ -454,6 +517,12 @@ export async function readCaseWorkbook(p) {
       error("Excel module path metadata was modified");
     if (sha256(designPayload) !== values.design_sha256)
       error("Excel design metadata was modified");
+    const coveragePayload = chunks("coverage");
+    if (
+      coveragePayload &&
+      coveragePayload !== canonical(coverageSummary(original))
+    )
+      error("Excel coverage metadata was modified");
     const paths = parseJson(pathPayload),
       generated = parseJson(designPayload);
     for (const [sheet, headers] of [

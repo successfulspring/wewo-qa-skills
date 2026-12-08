@@ -90,6 +90,128 @@ const contentOf = (n) =>
     )
     .join("");
 
+export function validateSourceCache(m, stateDir) {
+  const errors = [];
+  if (m.schema_version !== "3.3" && !(m.inventory ?? []).length) return errors;
+  const cacheDir = path.join(stateDir, "source-cache"),
+    visualTypes = new Set([
+      "pdf",
+      "image",
+      "presentation",
+      "spreadsheet",
+      "xmind",
+      "document",
+    ]);
+  for (const source of m.sources ?? []) {
+    if (source.scope !== "included") continue;
+    const cachePath = source.cache_path
+      ? path.resolve(stateDir, source.cache_path)
+      : path.join(cacheDir, source.id + ".json");
+    if (!fs.existsSync(cachePath)) {
+      if (source.cache_path)
+        errors.push(source.id + ": declared source cache is missing");
+      else if (m.schema_version === "3.3" && visualTypes.has(source.type))
+        errors.push(
+          source.id +
+            ": local visual source requires a source-cache extraction before 3.3 delivery",
+        );
+      continue;
+    }
+    let cache;
+    try {
+      cache = parseJson(fs.readFileSync(cachePath, "utf8"));
+    } catch (e) {
+      errors.push(source.id + ": unreadable source cache: " + e.message);
+      continue;
+    }
+    if (source.sha256 && cache.sha256 && source.sha256 !== cache.sha256)
+      errors.push(source.id + ": source cache belongs to a different source");
+    const inventory = m.inventory ?? [];
+    for (const segment of cache.segments ?? []) {
+      if (!["image", "table", "page"].includes(segment.kind)) continue;
+      const ref = source.id + "#" + segment.anchor;
+      const items = inventory.filter((item) =>
+        (item.source_refs ?? []).includes(ref),
+      );
+      if (!items.length) {
+        errors.push(
+          source.id + ": source segment has no inventory item: " + segment.anchor,
+        );
+        continue;
+      }
+      if (
+        !items.some((item) =>
+          ["reviewed", "unreadable"].includes(item.review_status),
+        )
+      )
+        errors.push(
+          source.id +
+            ": source segment inventory is not reviewed: " +
+            segment.anchor,
+        );
+      for (const asset of segment.asset_paths ?? []) {
+        const basename = path.basename(asset),
+          referenced = items.some(
+            (item) =>
+              item.asset_ref &&
+              (item.asset_ref === asset ||
+                path.basename(item.asset_ref) === basename),
+          );
+        if (!referenced)
+          errors.push(
+            source.id +
+              ": extracted asset is not referenced by inventory: " +
+              asset,
+          );
+        if (!fs.existsSync(path.resolve(path.dirname(cachePath), asset)))
+          errors.push(source.id + ": extracted asset is missing: " + asset);
+      }
+    }
+  }
+  return errors;
+}
+
+export function validateSourceSections(m, stateDir) {
+  const errors = [];
+  if (m.schema_version !== "3.6") return errors;
+  for (const source of m.sources ?? []) {
+    if (source.scope !== "included") continue;
+    if (!/\.(md|markdown|txt)$/i.test(source.locator ?? "")) continue;
+    const file = path.isAbsolute(source.locator)
+      ? source.locator
+      : path.resolve(stateDir, source.locator);
+    if (!fs.existsSync(file)) continue;
+    const headings = [];
+    fs.readFileSync(file, "utf8")
+      .split(/\r?\n/)
+      .forEach((line, index) => {
+        const match = line.match(/^##\s+(.+)$/);
+        if (match)
+          headings.push({ line: index + 1, title: match[1].trim() });
+      });
+    const sections = (m.inventory ?? []).filter(
+      (item) => item.kind === "section",
+    );
+    for (const heading of headings) {
+      const ref = source.id + "#line:" + heading.line;
+      if (
+        !sections.some((item) =>
+          (item.source_refs ?? []).includes(ref),
+        )
+      )
+        errors.push(
+          source.id +
+            ": document section is not inventoried: " +
+            heading.title +
+            " (" +
+            ref +
+            ")",
+        );
+    }
+  }
+  return errors;
+}
+
 export async function extractSource(
   source,
   sourceId,

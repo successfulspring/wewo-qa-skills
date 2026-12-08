@@ -357,8 +357,12 @@ export const pairRequirements = (p, c, t) =>
   ]);
 export function validateReadiness(p, m) {
   if (p.schema_version === "1.1")
-    return m.schema_version === "3.1"
-      ? ["design 3.1 requires execution profile 1.2 preparation"]
+    return ["3.1", "3.2"].includes(m.schema_version)
+      ? [
+          "design " +
+            m.schema_version +
+            " requires execution profile 1.2 preparation",
+        ]
       : [];
   const errors = [],
     envs = Object.fromEntries(p.environments.map((e) => [e.target_id, e]));
