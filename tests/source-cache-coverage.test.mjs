@@ -4,6 +4,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { basisFixture, temp } from "./helpers.mjs";
 import {
+  buildDelivery,
+  validateDelivery,
+} from "../skills/wewo-qa-case-designer/scripts/xmind.mjs";
+import {
   validateSourceCache,
   validateSourceSections,
 } from "../skills/wewo-qa-case-designer/scripts/sources.mjs";
@@ -51,9 +55,8 @@ function visualDesign() {
     .inventory_refs.push("INV-IMG");
   return d;
 }
-function cacheFixture(t, { asset = true } = {}) {
-  const root = temp(t),
-    cacheDir = path.join(root, "source-cache"),
+function cacheFixture(t, { asset = true, root = temp(t) } = {}) {
+  const cacheDir = path.join(root, "source-cache"),
     assetDir = path.join(cacheDir, "SRC-001.assets"),
     design = visualDesign();
   fs.mkdirSync(assetDir, { recursive: true });
@@ -78,6 +81,20 @@ function cacheFixture(t, { asset = true } = {}) {
 test("source cache visual inventory validates", (t) => {
   const { root, design } = cacheFixture(t);
   assert.deepEqual(validateSourceCache(design, root), []);
+});
+
+test("delivery preserves a reviewed source cache under a Chinese Windows-style path", async (t) => {
+  const parent = temp(t),
+    root = path.join(parent, "任务中心V1.1-测试用例"),
+    state = path.join(root, ".qa-state"),
+    { design } = cacheFixture(t, { root: state });
+  fs.writeFileSync(path.join(state, "design.json"), JSON.stringify(design));
+
+  const report = await buildDelivery(root, "final");
+
+  assert.equal(report.outputs.length, 5);
+  await validateDelivery(root);
+  assert.deepEqual(fs.readdirSync(parent), [path.basename(root)]);
 });
 
 test("source cache rejects an unreferenced image segment", (t) => {

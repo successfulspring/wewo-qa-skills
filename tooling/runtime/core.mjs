@@ -9,7 +9,7 @@ import { parseTree } from "jsonc-parser";
 import Decimal from "decimal.js";
 
 export { fs, path };
-export const VERSION = "0.12.0";
+export const VERSION = "0.12.1";
 export const SUITES = ["smoke", "regression", "full"];
 export const ROOT =
   globalThis.__WEWO_PLUGIN_ROOT__ ??

@@ -49,8 +49,8 @@ export const ENGLISH = {
   范围说明: "Scope",
   "请填写黄色“你的答复”列；不确定可写“待定”，也可以按编号在聊天中回答。":
     'Fill in the yellow Your reply column, write "undecided", or reply by question ID in chat.',
-  "已处理的问题保留在下方，可展开查看。":
-    "Earlier decisions are retained below; expand the rows to view them.",
+  "待确认的问题排在前面。要更正旧答复，请修改对应编号的黄色单元格。":
+    "Open questions appear first. To correct an earlier reply, edit the yellow cell for that question ID.",
   需求澄清: "Requirement Clarification",
   澄清状态: "Clarification Status",
   答复内容: "Reply",

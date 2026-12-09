@@ -1419,6 +1419,74 @@ test("clarification replies stay literal, protected and independent of approval"
     /only the clarification answer/u,
   );
 });
+test("clarification regeneration keeps resolved answers visible and imports corrections by ID", async (t) => {
+  const root = temp(t),
+    p = path.join(root, ".qa-state/design.json"),
+    output = path.join(root, "requirement-clarifications.xlsx"),
+    d = businessFixture();
+  d.stage = "clarification";
+  d.cases = [];
+  d.runtime_requirements = [];
+  d.decisions = [];
+  delete d.tree;
+  delete d.confirmation;
+  d.review = { status: "pending" };
+  const question = {
+      id: "Q1.1",
+      description: "提交失败后保留已填内容吗？",
+      impact: "影响失败后的预期",
+      source_refs: ["SRC-001"],
+      status: "open",
+      answers: [],
+    },
+    newQuestion = {
+      ...question,
+      id: "Q1.2",
+      description: "取消后返回哪里？",
+    },
+    answer = (text) => ({
+      text,
+      evidence_ref: "requirement-clarifications.xlsx",
+      recorded_at: "2026-12-09T01:00:00Z",
+    });
+  d.questions = [question];
+  writeJson(p, d);
+  await buildDelivery(root, "clarification");
+
+  async function editRow(row, value) {
+    const book = await loadExcel(output);
+    book.getWorksheet("需求澄清").getCell(row, 3).value = value;
+    writeBytes(output, await workbookBytes(book));
+    const { responses } = await importAnswers(p);
+    assert.deepEqual(responses, [{ question_id: question.id, text: value }]);
+    return answer(responses[0].text);
+  }
+
+  const first = await editRow(3, "保留全部内容");
+  const current = loadJson(p);
+  current.questions = [
+    { ...question, status: "resolved", answers: [first], resolution: first.text },
+    newQuestion,
+  ];
+  await applyDesign(p, current, { baseSha256: fileHash(p) });
+  await buildDelivery(root, "clarification");
+  const sheet = (await loadExcel(output)).getWorksheet("需求澄清");
+  assert.equal(sheet.getCell("A3").value, newQuestion.id);
+  assert.equal(sheet.getCell("A4").value, question.id);
+  assert.equal(sheet.getRow(4).hidden, false);
+  assert.equal(sheet.getCell("C4").value, first.text);
+
+  const correction = await editRow(4, "更正：只保留标题");
+  const updated = loadJson(p);
+  updated.questions[0].answers.push(correction);
+  updated.questions[0].resolution = "只保留标题";
+  await applyDesign(p, updated, { baseSha256: fileHash(p) });
+  await buildDelivery(root, "clarification");
+  const { rows, baseline } = await readClarification(output);
+  assert.equal(rows.find((r) => r[0] === question.id)[2], correction.text);
+  assert.deepEqual(baseline.questions[question.id].answers, [first, correction]);
+});
+
 test("no question inventory and resolved history are still readable in English", async (t) => {
   const f = await artifactSet(temp(t), { language: "en" });
   f.manifest.questions = [];

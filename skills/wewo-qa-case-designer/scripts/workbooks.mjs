@@ -1006,8 +1006,9 @@ export async function renderClarificationBytes(d) {
   );
   const open = d.questions.filter((q) => q.status === "open").length;
   if (!open) instruction = tr("当前没有待确认问题。") + " " + instruction;
-  else if (open < rows.length)
-    instruction += " " + tr("已处理的问题保留在下方，可展开查看。");
+  if (open < rows.length)
+    instruction +=
+      " " + tr("待确认的问题排在前面。要更正旧答复，请修改对应编号的黄色单元格。");
   textCell(sheet.getCell("A1"), instruction);
   sheet.getCell("A1").font = {
     name: "Calibri",
@@ -1026,12 +1027,7 @@ export async function renderClarificationBytes(d) {
       pattern: "solid",
       fgColor: { argb: "FFFFF2CC" },
     };
-    if (open && open < rows.length && r >= open + 3) {
-      sheet.getRow(r).outlineLevel = 1;
-      sheet.getRow(r).hidden = true;
-    }
   }
-  sheet.properties.outlineProperties = { summaryBelow: false };
   tr.addTable(
     book,
     "范围说明",

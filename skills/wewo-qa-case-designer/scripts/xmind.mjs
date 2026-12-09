@@ -271,6 +271,17 @@ export async function layoutReport(root) {
   }
   return risks;
 }
+function copySourceCache(source, destination) {
+  fs.mkdirSync(destination, { recursive: true });
+  for (const entry of fs.readdirSync(source, { withFileTypes: true })) {
+    const from = path.join(source, entry.name),
+      to = path.join(destination, entry.name);
+    if (entry.isDirectory()) copySourceCache(from, to);
+    else if (entry.isFile()) fs.copyFileSync(from, to);
+    else throw new ValidationFailure(["unsupported source cache entry: " + from]);
+  }
+}
+
 export async function buildDelivery(root, stage = "draft") {
   return operation(async () => {
     root = path.resolve(root);
@@ -298,12 +309,10 @@ export async function buildDelivery(root, stage = "draft") {
     const bytes = readBytes(p),
       digest = sha256(bytes);
     writeBytes(path.join(stagedState, "design.json"), bytes);
-    if (fs.existsSync(path.join(state, "source-cache")))
-      fs.cpSync(
-        path.join(state, "source-cache"),
-        path.join(stagedState, "source-cache"),
-        { recursive: true },
-      );
+    const sourceCache = path.join(state, "source-cache");
+    // Recursive cpSync on Windows Node 24.14.0 can corrupt Unicode paths.
+    if (fs.existsSync(sourceCache))
+      copySourceCache(sourceCache, path.join(stagedState, "source-cache"));
     for (const n of names)
       if (existsFile(path.join(root, n)))
         writeBytes(path.join(staging, n), readBytes(path.join(root, n)));
