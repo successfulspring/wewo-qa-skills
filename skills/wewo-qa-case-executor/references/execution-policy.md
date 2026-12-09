@@ -98,7 +98,7 @@ Choose the actual target surface and available supported tools. Discover operati
 
 ## Browser UI
 
-Choose Playwright/browser tools for semantic DOM/accessibility interaction and exact visible-value checks; choose Computer Use for visually located controls, canvas-like areas or browser/desktop interaction where it fits the actual task. Neither requires a prewritten test or a failed attempt with the other tool. Check the correct visible subject, wait for the specified state, and use screenshots for required visual checks. Do not treat hidden DOM data as proof of a visible result or guess precise values from pixels. Record tool changes in the same direct step evidence.
+Use Playwright or equivalent semantic browser controls for DOM/accessibility interaction and exact visible-value checks. For a stale locator, check the active page, frame and settled state before selecting a new locator. Use Computer Use for an individual step only when it needs visual interaction or observation that the available semantic tools cannot provide. In a mixed direct case, keep one case attempt, record the actual tool per step and return to semantic controls for the remaining steps. Check the correct visible subject, wait for the specified state, and retain all required visual evidence. Do not treat hidden DOM data as proof of a visible result or guess precise values from pixels.
 
 ## Interface
 

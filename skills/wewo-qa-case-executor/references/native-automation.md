@@ -24,7 +24,7 @@ Another attempt uses a new invocation and evidence files. Its begin event's reru
 
 ## Workspace and implementation
 
-For stable scenarios needing repeated execution, reuse an authorized existing test workspace or create a persistent `qa-automation/<artifact-id>/` workspace beside `qa-artifacts/`. It need not be a Git repository or contain product source. Keep tests, helpers, dependency manifests/locks and test-only configuration there. Do not put scripts among tester-facing deliverables or require a workspace for direct execution.
+Check authorized existing test assets before replaying a case interactively. Reuse an existing script when its steps, assertions, evidence and cleanup match the reviewed case on the verified target. For new stable scenarios with repeated execution in this or later runs, reuse an authorized test workspace or create a persistent `qa-automation/<artifact-id>/` workspace beside `qa-artifacts/`. It need not be a Git repository or contain product source. Keep tests, helpers, dependency manifests/locks and test-only configuration there. Do not put scripts among tester-facing deliverables or require a workspace for direct execution.
 
 Select a mature runner from actual target/control needs and available tooling. Reuse existing suitable infrastructure. Inspect live UI and supplied interface documentation for real operations/locators. An interface contract is not product source. Use deterministic waits, isolated data and cleanup. Existing fixtures/helpers are useful only when their behavior preserves the current case.
 
