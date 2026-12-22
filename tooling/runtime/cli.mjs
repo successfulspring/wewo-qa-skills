@@ -58,6 +58,11 @@ import {
   recordDirect,
   finishDirect,
 } from "../../skills/wewo-qa-case-executor/scripts/execution.mjs";
+import {
+  buildAssignment,
+  readAssignment,
+  approveProfile,
+} from "../../skills/wewo-qa-case-executor/scripts/assignment.mjs";
 import { execute } from "../../skills/wewo-qa-case-executor/scripts/native.mjs";
 import {
   judge,
@@ -89,12 +94,32 @@ const commands = {
   "render-case-workbook": ["manifest", "workbook=", "output=", "draft"],
   "import-case-workbook": ["manifest", "workbook=", "output=", "draft"],
   "validate-case-workbook": ["manifest", "workbook=", "output=", "draft"],
+  "build-execution-plan": [
+    "manifest",
+    "suite=",
+    "target+=",
+    "output=",
+    "questions-only",
+  ],
+  "read-execution-plan": [
+    "manifest workbook",
+    "suite=",
+    "target+=",
+    "questions-only",
+  ],
+  "confirm-execution": [
+    "manifest profile",
+    "plan=",
+    "plan-sha256=",
+    "authorization-ref=",
+    "case+=",
+  ],
   "prepare-execution-profile": ["manifest", "suite=", "target+=", "output="],
   "inspect-execution-input": ["", "schema="],
   "validate-execution-profile": ["profile manifest"],
   "validate-execution-results": ["results manifest"],
   "judge-execution-results": ["results manifest", "output="],
-  "render-execution-report": ["results manifest", "output="],
+  "render-execution-report": ["results manifest", "output=", "plan="],
   "run-native-tests": ["manifest profile plan", "environment=", "timeout="],
   "summarize-execution": ["manifest profile", "output="],
   "start-direct-execution": ["manifest profile"],
@@ -382,6 +407,39 @@ export async function main(argv = process.argv.slice(2)) {
           output("WROTE: " + out + "; review=" + candidate.review.status);
           break;
         }
+        case "build-execution-plan":
+        case "read-execution-plan": {
+          const m = await validateManifestFile(p);
+          await validateCaseInputs(m, p);
+          const fn = q ? readAssignment : buildAssignment;
+          output(
+            await fn(
+              m,
+              p,
+              required(o, "suite"),
+              required(o, "target"),
+              q ?? resolved(required(o, "output")),
+              { questionsOnly: !!o["questions-only"] },
+            ),
+          );
+          break;
+        }
+        case "confirm-execution": {
+          const { profile, manifest } = await validateProfileFile(q, p);
+          const result = await approveProfile(
+            manifest,
+            p,
+            profile,
+            q,
+            resolved(required(o, "plan")),
+            required(o, "plan-sha256"),
+            required(o, "authorization-ref"),
+            o.case,
+          );
+          writeJson(q, result);
+          output(result.approval);
+          break;
+        }
         case "prepare-execution-profile": {
           const out = resolved(required(o, "output"));
           if (fs.existsSync(out))
@@ -555,9 +613,24 @@ export async function main(argv = process.argv.slice(2)) {
                 "new runs require summarize-execution before final reporting; do not select only a favorable invocation",
               ]);
           }
+          const plan = o.plan ? resolved(o.plan) : null;
+          if (plan === out)
+            throw new ValidationFailure([
+              "report must not overwrite execution plan",
+            ]);
+          const assignment = plan
+            ? await readAssignment(
+                data.manifest,
+                q,
+                data.results.run.suite,
+                data.results.run.targets,
+                plan,
+              )
+            : null;
           writeBytes(
             out,
             await renderReport(data.results, data.manifest, {
+              assignment,
               resultsDir: data.resultsDir ?? path.dirname(p),
               reportDir: path.dirname(out),
             }),

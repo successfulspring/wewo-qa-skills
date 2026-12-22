@@ -1,5 +1,7 @@
 # Direct execution, reusable automation and evidence
 
+Both routes require the [confirmed assignment](assignment.md) before starting. Limit actions to approved pairs and check readiness before each case. No script invocation or direct action is allowed during analysis.
+
 Use the direct section for AI-driven tool execution. Read workspace/runner sections only when running reusable test code. The original-observation and comparison rules apply to both modes; neither a tool action nor a runner success replaces business assertions.
 
 ## Direct execution without a test script

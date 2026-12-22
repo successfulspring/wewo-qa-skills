@@ -70,30 +70,25 @@ test("business-only final design remains reportable but cannot execute, pass or 
   assert.match(profile.case_readiness[0].reason, /not prepared yet/);
   profile.environments = readyProfile(clone(profile), m).environments;
   writeJson(profilePath, profile);
-  const output = await startDirect(manifestPath, profilePath),
-    data = loadJson(output),
-    r = data.results[0];
+  await assert.rejects(startDirect(manifestPath, profilePath), /confirmation/);
+  const { view: data } = await aggregate(manifestPath, profilePath);
   assert.equal(automaticGate(data, m), "INCOMPLETE");
-  await assert.rejects(
-    recordDirect(output, manifestPath, {
-      kind: "begin",
-      case_id: r.case_id,
-      target_id: r.target_id,
-      tool: "synthetic",
-    }),
-    /readiness is pending/,
-  );
   const forged = clone(data);
   forged.results[0].status = "passed";
-  forged.results[0].direct_execution = {
-    route: "browser-ui",
-    tools: ["synthetic"],
-    steps: [],
-  };
   assert.equal(automaticGate(forged, m), "INCOMPLETE");
-  delete forged.results[0].direct_execution;
+  // A historical receipt cannot turn an unprepared pair into a pass either.
+  const receipt = {
+    schema_version: "1.4",
+    run: {
+      ...data.run,
+      invocation_id: "direct-synthetic",
+      execution_mode: "direct",
+      execution_status: "completed",
+    },
+    results: forged.results.map((r) => ({ ...r, observed: "" })),
+  };
   await assert.rejects(
-    validateResults(forged, m, manifestPath, base, profile),
+    validateResults(receipt, m, manifestPath, base, profile),
     /unprepared/,
   );
   const ready = readyProfile(clone(profile), m);
@@ -108,11 +103,7 @@ test("business-only final design remains reportable but cannot execute, pass or 
     validateProfile(manual, m, manifestPath),
     /silently change/,
   );
-  await finishDirect(output, manifestPath, {
-    interrupted: true,
-    reason: "Execution preparation pending.",
-  });
-  const report = await renderReport(loadJson(output), m, {
+  const report = await renderReport(data, m, {
     base,
     output: path.join(root, "report.xlsx"),
   });

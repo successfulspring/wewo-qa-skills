@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Maintainer-only coverage audit. Company requirements, human cases and
 // mapping files must stay outside this repository.
+import { ROUTE_PREFIX } from "./runtime/xmind.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import JSZip from "jszip";
@@ -67,16 +68,16 @@ async function readHuman(file) {
         "XMind content.json not found; export the mind map as JSON first",
       );
     const sheets = JSON.parse(await content.async("string"));
-    const sheet = Array.isArray(sheets) ? sheets[0] : sheets;
+    const maps = Array.isArray(sheets) ? sheets : [sheets];
+    const originals = maps.filter((s) => !String(s.id).startsWith(ROUTE_PREFIX));
     const leaves = [];
     const walk = (topic) => {
       const children =
-        (topic.children && (topic.children.attached ?? topic.children.detached)) ??
-        [];
+        [...(topic.children?.attached ?? []), ...(topic.children?.detached ?? [])];
       if (!children.length && topic.title) leaves.push({ text: topic.title });
       children.forEach(walk);
     };
-    walk(sheet.rootTopic);
+    for (const sheet of originals) walk(sheet.rootTopic);
     return leaves.map((leaf, i) => ({
       id: leaf.id ?? "H-" + String(i + 1).padStart(3, "0"),
       text: leaf.text,

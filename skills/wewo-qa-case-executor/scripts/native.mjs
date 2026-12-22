@@ -1,3 +1,4 @@
+import { approved, verifyApproval } from "./assignment.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
@@ -357,6 +358,11 @@ export function collect(receiptPath, m, manifestPath, profile, profilePath) {
         attempts: 0,
         blocker: "manual-only case",
       });
+    else if (!binding && profile.approval && !approved(profile, c.id, target))
+      Object.assign(r, {
+        status: "not-run",
+        blocker: "Outside confirmed Skills scope",
+      });
     else if (!binding)
       r.blocker =
         profile.case_readiness.find(
@@ -595,6 +601,7 @@ export async function execute(
     plan.profile_sha256 !== fileHash(profilePath)
   )
     error("native plan baseline is stale");
+  await verifyApproval(m, manifestPath, profile, profilePath);
   if (profile.schema_version !== "1.2")
     error("new execution requires profile 1.2 discovery");
   if (
@@ -660,6 +667,8 @@ export async function execute(
   for (const s of plan.support_files) asset(s.path, s.sha256);
   for (const b of plan.bindings) {
     const key = b.case_id + "/" + b.target_id;
+    if (!approved(profile, b.case_id, b.target_id))
+      error("native binding outside tester confirmation");
     if (!pairs.includes(key) || seen.has(key))
       error("native plan contains unexpected or duplicate case-target binding");
     seen.add(key);

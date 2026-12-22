@@ -1,12 +1,12 @@
 {
   "format": "wewo-qa-node-runtime/1",
-  "version": "0.12.1",
+  "version": "0.14.0",
   "node": ">=22.13.0",
-  "contract_sha256": "afc350db1d503f76db249f3d7aede556c8c6774497c69181466956d64d19ecb8",
+  "contract_sha256": "bd82b2e5b28f442cee7436564049f1dcb688f9b5ff38fea44b086167e154f880",
   "files": {
     "wewo-qa.mjs": {
-      "sha256": "958b449f82a6dff2a39a73e677f65a518ca85fe4c23d66f41c5625b64f6d477c",
-      "bytes": 1574855
+      "sha256": "2d81afef317ceb7d818bd98ef90b5e6c5f3b2ba15738e83be8719c25007ea02d",
+      "bytes": 1611894
     },
     "pdf.worker.mjs": {
       "sha256": "8336aabf764cb08c818555a2fd2545e4fed10837146de927564875c93b3c4f83",

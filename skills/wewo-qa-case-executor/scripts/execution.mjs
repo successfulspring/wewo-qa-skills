@@ -1,4 +1,11 @@
+import { ROUTE_PREFIX } from "../../../tooling/runtime/xmind.mjs";
 import fs from "node:fs";
+import {
+  assessment,
+  selectedPairs,
+  runtimeIds,
+} from "../../../tooling/runtime/assessment.mjs";
+import { approved, verifyApproval } from "./assignment.mjs";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -68,7 +75,7 @@ export function inputSchema() {
       type: "array",
       maxItems: 0,
     };
-  // Human Excel intake retains its reviewed execution contract.
+  // External input retains its reviewed execution contract.
   schema.$defs.test_case.properties.automation.minItems = 1;
   schema.$defs.assertion.properties.required_evidence.minItems = 1;
   schema.$defs.assertion.allOf[0].else.required = ["expected", "check"];
@@ -109,6 +116,14 @@ export function validateInputStructure(m) {
     for (const id of duplicates(s.excerpts.map((x) => x.anchor)))
       errors.push(s.id + ": duplicate anchor " + id);
   }
+  const referenceIds = new Set(
+    books.filter((b) => b.role === "reference").map((b) => b.source_id),
+  );
+  const primary = (ref) => !referenceIds.has(ref.split("#")[0]);
+  const isMind = (ref) =>
+    primary(ref) && sources[ref.split("#")[0]]?.type === "xmind";
+  if (!books.some((b) => !referenceIds.has(b.source_id)))
+    errors.push("reference documents cannot define test scope");
   const covered = [],
     mapped = [],
     targets = m.project.targets.filter((t) => t.in_scope).map((t) => t.id),
@@ -116,7 +131,11 @@ export function validateInputStructure(m) {
       .filter((i) => i.disposition === "excluded")
       .flatMap((i) => i.source_refs);
   for (const i of items) {
-    covered.push(...i.source_refs);
+    covered.push(...i.source_refs.filter(primary));
+    if (i.disposition !== "context" && !i.source_refs.some(primary))
+      errors.push(i.id + ": a PRD cannot add test scope");
+    if (i.points && i.disposition !== "ready")
+      errors.push(i.id + ": only ready mappings have assertion links");
     if (difference(i.source_refs, Object.keys(refs)).length)
       errors.push(i.id + ": unknown original source anchor");
     const suites = i.suite_membership ?? [];
@@ -141,14 +160,40 @@ export function validateInputStructure(m) {
           i.id +
             ": intake mapping differs from executable case sources/suites/targets",
         );
-      if (i.source_refs.some((r) => excluded.includes(r)))
+      if (i.source_refs.some(isMind) && !i.points)
+        errors.push(i.id + ": map XMind points to their assertions");
+      if (c && i.points) {
+        if (
+          !sameSet(
+            i.points.flatMap((p) => p.assertion_ids),
+            c.assertions.map((a) => a.id),
+          )
+        )
+          errors.push(
+            i.id + ": point links must cover exactly the planned assertions",
+          );
+        for (const p of i.points)
+          if (!i.source_refs.includes(p.source_ref) || !primary(p.source_ref))
+            errors.push(
+              i.id + ": point must reference its original case source",
+            );
+      }
+      if (i.source_refs.some((r) => primary(r) && excluded.includes(r)))
         errors.push(
           i.id +
             ": excluded source cannot enter an executable case; split mixed clauses with precise source evidence",
         );
     }
   }
-  if (!sameSet(covered, Object.keys(refs)))
+  const points = items.flatMap((i) => i.points ?? []);
+  if (duplicates(points.map((p) => p.id)).length)
+    errors.push("duplicate original point ID");
+  const blockedRefs = items
+    .filter((i) => i.disposition === "blocked")
+    .flatMap((i) => i.source_refs.filter(primary));
+  if (points.some((p) => blockedRefs.includes(p.source_ref)))
+    errors.push("unresolved source point cannot be executable");
+  if (!sameSet(covered, Object.keys(refs).filter(primary)))
     errors.push(
       "intake must account for every original workbook segment, including headers, hidden sheets and notes",
     );
@@ -180,10 +225,12 @@ export async function validateInputFiles(m, p) {
     paths = sourceWorkbookPaths(m, p);
   for (const [index, record] of m.intake.workbooks.entries()) {
     const book = paths[index];
-    if (![".xlsx", ".xlsm"].includes(path.extname(book).toLowerCase())) {
+    const reference = record.role === "reference",
+      ext = path.extname(book).toLowerCase();
+    if (!reference && ![".xlsx", ".xlsm", ".xmind"].includes(ext)) {
       errors.push(
         book +
-          ": provide a readable OOXML workbook/export; never execute macros",
+          ": provide an XMind or readable OOXML workbook/export; never execute macros",
       );
       continue;
     }
@@ -195,6 +242,8 @@ export async function validateInputFiles(m, p) {
       continue;
     }
     const s = sources[record.source_id];
+    if (!reference && (ext === ".xmind") !== (s.type === "xmind"))
+      errors.push(s.id + ": original XMind type mismatch");
     if (s.sha256 !== record.sha256)
       errors.push(s.id + ": source hash differs from original workbook");
     const temp = fs.mkdtempSync(path.join(os.tmpdir(), "wewo-qa-intake-"));
@@ -208,6 +257,61 @@ export async function validateInputFiles(m, p) {
       const actual = Object.fromEntries(
         extracted.segments.map((x) => [x.anchor, x.content]),
       );
+      if (reference) {
+        if (
+          !s.excerpts.length ||
+          s.excerpts.some((x) => actual[x.anchor] !== x.content)
+        )
+          errors.push(s.id + ": PRD excerpts differ from original source");
+        continue;
+      }
+      if (
+        (ext === ".xmind") !==
+        extracted.segments.some((x) => x.kind === "topic")
+      )
+        errors.push(s.id + ": file content and XMind extension do not match");
+      if (ext === ".xmind") {
+        const topics = extracted.segments
+          .filter((x) => x.kind === "topic")
+          .map((x) => s.id + "#" + x.anchor);
+        if (topics.some((ref) => ref.includes("/topic:" + ROUTE_PREFIX)))
+          errors.push(
+            s.id +
+              ": generated routing map must use its original baseline or human source",
+          );
+        if (!topics.length) errors.push(s.id + ": missing XMind topics");
+        const links = new Set(
+          m.intake.items.flatMap((i) =>
+            (i.points ?? []).map((p) => p.source_ref),
+          ),
+        );
+        const accounted = new Set(
+          m.intake.items
+            .filter((i) => i.disposition !== "ready")
+            .flatMap((i) => i.source_refs),
+        );
+        const branches = new Set();
+        for (const ref of topics) {
+          const up = ref.slice(0, ref.lastIndexOf("/topic:"));
+          const match = up.match(/^(.+\/topic:[^/]+)/u);
+          if (match) branches.add(match[1]);
+        }
+        for (const ref of topics)
+          if (!branches.has(ref) && !links.has(ref) && !accounted.has(ref))
+            errors.push(
+              ref +
+                ": leaf needs a point mapping or an explicit intake disposition",
+            );
+        for (const i of m.intake.items)
+          for (const p of i.points ?? [])
+            if (
+              p.source_ref.startsWith(s.id + "#") &&
+              !topics.includes(p.source_ref)
+            )
+              errors.push(
+                p.id + ": XMind point must use an original topic anchor",
+              );
+      }
       if (
         actual["sheet:_baseline/cell:A1"] === "format" &&
         Object.entries(actual).some(
@@ -252,23 +356,11 @@ export async function validateCaseInputs(m, p) {
   if (isExternal(m)) await validateInputFiles(m, p);
   else await validateCaseWorkbooks(p);
 }
-export const blockedInputItems = (m, suite, targets) =>
-  (m.intake?.items ?? []).filter(
-    (i) =>
-      i.disposition === "blocked" &&
-      (!i.suite_membership?.length || i.suite_membership.includes(suite)) &&
-      (!i.target_ids?.length || i.target_ids.some((t) => targets.includes(t))),
-  );
-const assessment = (c, t, language = "zh-CN") =>
-  c.automation.find((a) => a.target_id === t) ?? {
-    feasibility: "unprepared",
-    candidate_route: "none",
-    runtime_requirement_refs: [],
-    reason:
-      language === "en"
-        ? "Business cases are reviewed; execution methods and evidence are not prepared yet."
-        : "业务用例已明确，执行方式和证据尚未准备。",
-  };
+export {
+  blockedInputItems,
+  selectedPairs,
+  runtimeIds,
+} from "../../../tooling/runtime/assessment.mjs";
 export function preparationErrors(c, target) {
   const label = c.id + "/" + target,
     errors = [];
@@ -287,15 +379,6 @@ export function preparationErrors(c, target) {
       );
   return errors;
 }
-export function selectedPairs(m, suite, targets) {
-  return m.cases
-    .filter((c) => c.suite_membership.includes(suite))
-    .flatMap((c) =>
-      c.applicable_targets
-        .filter((t) => targets.includes(t))
-        .map((t) => [c, t, assessment(c, t, m.project.output_language)]),
-    );
-}
 export const AREAS = [
   "interaction",
   "observation",
@@ -313,14 +396,6 @@ export const draftReadiness = (m, s, t) =>
     checks: AREAS.map((area) => ({ area, status: "pending", detail: "" })),
     reason: a.reason ?? "",
   }));
-export const runtimeIds = (c, t) =>
-  unique([
-    ...c.runtime_requirement_refs,
-    ...assessment(c, t).runtime_requirement_refs,
-    ...c.assertions
-      .filter((a) => a.target_ids.includes(t))
-      .flatMap((a) => a.runtime_requirement_refs ?? []),
-  ]);
 export function deferredRequirements(p, c, t) {
   const ids = new Set(
     (
@@ -608,6 +683,7 @@ export async function startDirect(manifestPath, profilePath) {
     profilePath,
     manifestPath,
   );
+  await verifyApproval(m, manifestPath, p, profilePath);
   const base = path.dirname(profilePath),
     id = "direct-" + uuid(),
     time = now();
@@ -641,9 +717,10 @@ export async function startDirect(manifestPath, profilePath) {
     results: selectedPairs(m, p.suite, p.targets).map(([c, t, a]) => ({
       case_id: c.id,
       target_id: t,
-      status:
-        p.case_readiness.find((r) => r.case_id === c.id && r.target_id === t)
-          ?.status === "blocked"
+      status: !approved(p, c.id, t)
+        ? "not-run"
+        : p.case_readiness.find((r) => r.case_id === c.id && r.target_id === t)
+              ?.status === "blocked"
           ? "blocked"
           : "not-run",
       attempts: 0,
@@ -654,9 +731,14 @@ export async function startDirect(manifestPath, profilePath) {
       blocker:
         a.feasibility === "manual"
           ? "manual-only: " + a.reason
-          : p.case_readiness.find(
-              (r) => r.case_id === c.id && r.target_id === t,
-            )?.reason || "本批尚未开始；已核验条件可继续复用，变化时重新核实。",
+          : !approved(p, c.id, t)
+            ? m.project.output_language === "en"
+              ? "Outside confirmed Skills scope"
+              : "未纳入本次确认的 Skills 执行范围"
+            : p.case_readiness.find(
+                (r) => r.case_id === c.id && r.target_id === t,
+              )?.reason ||
+              "本批尚未开始；已核验条件可继续复用，变化时重新核实。",
     })),
   };
   const out = path.join(base, "execution-results." + id + ".json");
@@ -697,6 +779,15 @@ export async function recordDirect(
     if (!r || !c)
       throw new ValidationFailure(["event is outside selected case/target"]);
     if (e.kind === "begin") {
+      if (!approved(p, c.id, r.target_id))
+        throw new ValidationFailure([
+          "case/target outside tester confirmation",
+        ]);
+      if (
+        fileHash(path.resolve(base, p.approval.plan_path)) !==
+        p.approval.plan_sha256
+      )
+        throw new ValidationFailure(["confirmed plan changed"]);
       if (r.attempts)
         throw new ValidationFailure([
           "case already started; append observations or start a separate retry",

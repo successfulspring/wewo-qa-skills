@@ -427,6 +427,7 @@ export async function renderCaseWorkbook(
     "操作步骤",
     "步骤预期",
     "清理步骤",
+    "自动化评估",
     "设计状态",
   ]);
   CASE_HEADERS.forEach((h, i) => {

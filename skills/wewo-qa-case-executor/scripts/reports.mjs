@@ -1,3 +1,5 @@
+import { approved } from "./assignment.mjs";
+import { pointLookup } from "../../../tooling/runtime/assessment.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -324,6 +326,18 @@ export async function aggregate(manifestPath, profilePath) {
           (ready.reason || "尚未执行；后续按本用例的准备条件继续。"),
       };
     }
+    if (
+      !r.attempts &&
+      profile.approval &&
+      !approved(profile, c.id, target) &&
+      auto.feasibility !== "manual"
+    ) {
+      r.status = "not-run";
+      r.blocker =
+        outputLanguage(m) === "en"
+          ? "Outside confirmed Skills scope"
+          : "未纳入本次确认的 Skills 执行范围";
+    }
     presentation.push(r);
     pairs.push({
       case_id: c.id,
@@ -547,7 +561,7 @@ export function businessResults(d, m) {
 export async function renderReport(
   d,
   m,
-  { resultsDir = null, reportDir = null } = {},
+  { resultsDir = null, reportDir = null, assignment = null } = {},
 ) {
   const en = outputLanguage(m) === "en",
     t = (zh, english) => (en ? english : zh),
@@ -588,6 +602,8 @@ export async function renderReport(
       ? { text: t("查看证据", "View evidence"), hyperlink: link(source) }
       : "";
   };
+  const manual =
+    assignment?.assigned.filter((x) => x.method === "manual") ?? [];
   const issues = [];
   for (const row of rows)
     for (const r of row.parts) {
@@ -668,18 +684,49 @@ export async function renderReport(
       (a.attempted ? rank[a.status] : 6) - (b.attempted ? rank[b.status] : 6) ||
       a.case.id.localeCompare(b.case.id),
   );
+  const pointStatuses = new Map(),
+    pointsFor = pointLookup(m);
+  const pointSummary = (row) => {
+    const points = pointsFor(row.case);
+    if (!m.tree && !points[0]?.source_ref) return [];
+    return points.map((p) => {
+      const checks = row.targets.flatMap((target) => {
+        const part = row.parts.find((r) => r.target_id === target);
+        return p.assertion_ids
+          .filter((id) =>
+            row.case.assertions.some(
+              (a) => a.id === id && a.target_ids.includes(target),
+            ),
+          )
+          .map(
+            (id) => part?.assertions.find((a) => a.assertion_id === id)?.status,
+          );
+      });
+      const status = checks.includes("failed")
+        ? "failed"
+        : checks.length && checks.every((s) => s === "passed")
+          ? "passed"
+          : checks.some((s) => s === "passed")
+            ? "partial"
+            : "not-run";
+      if (!pointStatuses.has(p.id)) pointStatuses.set(p.id, []);
+      pointStatuses.get(p.id).push(status);
+      return p.id + "  " + labels[status] + "  " + p.title;
+    });
+  };
   const values = rows.map((row) => [
     displayId(row.case),
     row.case.title,
     labels[row.status],
-    distinct(
-      row.parts.map(
+    distinct([
+      ...row.parts.map(
         (r) =>
           targetName(r.target_id) +
           ": " +
           (r.observed || labels[r.status] || r.status),
       ),
-    ),
+      ...pointSummary(row),
+    ]),
     distinct(
       row.parts.flatMap((r) => [
         r.failure_reason === r.observed ? "" : r.failure_reason,
@@ -701,6 +748,21 @@ export async function renderReport(
       i.reason,
       "",
     ]);
+  for (const a of manual) {
+    const status = labels[a.manual_result ?? "not-run"];
+    const label =
+      t("人工回填", "Tester entry") +
+      " / " +
+      (a.target_id ? targetName(a.target_id) : t("人工范围", "Human scope"));
+    const line = [a.case_id, a.title, label + "  " + status, a.note, "", ""];
+    if (a.excluded) values.push(line);
+    else {
+      const index = rows.findIndex((r) => r.case.id === a.case_id);
+      values[index][3] = distinct([values[index][3], line[2], a.note]);
+    }
+    if (["failed", "blocked"].includes(a.manual_result))
+      issues.push([label, a.case_id, a.title, "", status, a.note, ""]);
+  }
   const tr = translator(outputLanguage(m));
   const sheet = tr.addTable(
     book,
@@ -773,6 +835,25 @@ export async function renderReport(
           ),
     ],
   ];
+  if (pointStatuses.size) {
+    const statuses = [...pointStatuses.values()];
+    summary[7][1] +=
+      " " +
+      t("测试点核对（通过 / 总数）", "Point checks (passed / total) ") +
+      statuses.filter((xs) => xs.every((x) => x === "passed")).length +
+      " / " +
+      statuses.length;
+  }
+  if (manual.length)
+    summary[6][1] =
+      t(
+        "统计只计 Skills。人工回填单列说明，已回填 ",
+        "Counts cover Skills only. Separate tester entries received ",
+      ) +
+      manual.filter((a) => a.manual_result && a.manual_result !== "not-run")
+        .length +
+      " / " +
+      manual.length;
   values.forEach((v, i) => {
     if (v[5]?.hyperlink) sheet.getCell(i + 2, 6).value = v[5];
   });
@@ -781,7 +862,10 @@ export async function renderReport(
   for (const row of [5, 6, 7, 8]) sheet.mergeCells(row, 2, row, 6);
   const headerRow = summary.length + 1;
   rows.forEach((r, i) => {
-    if (!r.attempted) {
+    if (
+      !r.attempted &&
+      !manual.some((a) => !a.excluded && a.case_id === r.case.id)
+    ) {
       const row = sheet.getRow(headerRow + i + 1);
       row.outlineLevel = 1;
       row.hidden = true;

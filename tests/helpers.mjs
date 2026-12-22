@@ -1,3 +1,7 @@
+import {
+  approveProfile,
+  buildAssignment,
+} from "../skills/wewo-qa-case-executor/scripts/assignment.mjs";
 // Synthetic fixtures exercise artifact/protocol behavior, never product acceptance.
 import fs from "node:fs";
 import os from "node:os";
@@ -442,6 +446,30 @@ export async function executionSet(
       ]),
       f.manifest,
     );
+  await buildAssignment(
+    f.manifest,
+    f.manifestPath,
+    suite,
+    profile.targets,
+    base,
+  );
+  const plan = path.join(base, "test-execution-plan.xlsx");
+  const book = new ExcelJS.Workbook();
+  await book.xlsx.readFile(plan);
+  book.worksheets[0].eachRow((row, i) => {
+    if (i >= 4 && row.getCell(4).value === "有条件自动化")
+      row.getCell(5).value = "Skills";
+  });
+  writeBytes(plan, await workbookBytes(book));
+  await approveProfile(
+    f.manifest,
+    f.manifestPath,
+    profile,
+    profilePath,
+    plan,
+    fileHash(plan),
+    "synthetic tester authorization",
+  );
   writeJson(profilePath, profile);
   return { ...f, base, profilePath, profile };
 }
@@ -890,6 +918,38 @@ export async function packageAcceptance({ folder, run, node }) {
     "web-chrome",
     "--output",
     profilePath,
+  );
+  const assignments = path.join(nativeRoot, "assignments");
+  const workbook = path.join(assignments, "test-execution-plan.xlsx");
+  run(
+    "build-execution-plan",
+    manifestPath,
+    "--suite",
+    "smoke",
+    "--target",
+    "web-chrome",
+    "--output",
+    assignments,
+  );
+  run(
+    "read-execution-plan",
+    manifestPath,
+    workbook,
+    "--suite",
+    "smoke",
+    "--target",
+    "web-chrome",
+  );
+  run(
+    "confirm-execution",
+    manifestPath,
+    profilePath,
+    "--plan",
+    workbook,
+    "--plan-sha256",
+    fileHash(workbook),
+    "--authorization-ref",
+    "synthetic package confirmation",
   );
   const profile = readyProfile(loadJson(profilePath), manifest);
   writeJson(profilePath, profile);

@@ -1,3 +1,10 @@
+import { assessmentView } from "../../../tooling/runtime/assessment.mjs";
+import {
+  routingSheets,
+  originalTitle,
+  legacySheet,
+  zenFiles,
+} from "../../../tooling/runtime/xmind.mjs";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -35,13 +42,6 @@ import {
 } from "./workbooks.mjs";
 const stable = (s) =>
   crypto.createHash("sha1").update(s).digest("hex").slice(0, 26);
-const xmlText = (s) =>
-  String(s)
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;");
-const element = (name, text) =>
-  text === "" ? `<${name} />` : `<${name}>${xmlText(text)}</${name}>`;
 export function topicTitle(n, language) {
   if (n.id === "TP-ROOT") return n.title;
   const sep = language === "zh-CN" ? "｜" : " | ",
@@ -112,61 +112,40 @@ export async function renderXmind(
       tr("供评审的草案，尚未成为已确认的用例或执行基线。") +
       (d.tree.notes ? "\n" + d.tree.notes : "");
   }
-  const stamp = String(Date.parse(d.generated_at)),
-    sheetId = stable("sheet:" + d.project.artifact_id),
-    files = {};
-  if (format === "zen") {
-    function topic(n) {
-      return {
-        id: stable(n.id),
-        class: "topic",
-        title: topicTitle(n, language),
-        notes: { plain: { content: topicNote(n, language) } },
-        labels: [n.kind, n.status],
-        ...(n.children.length
-          ? { children: { attached: n.children.map(topic) } }
-          : {}),
-      };
-    }
-    files["content.json"] = JSON.stringify([
-      {
-        id: sheetId,
-        class: "sheet",
-        title: d.project.requirement + " " + tr("测试点"),
-        rootTopic: topic(d.tree),
-      },
-    ]);
-    files["metadata.json"] = JSON.stringify({
-      creator: { name: "Wewo QA Case Designer" },
-      dataStructureVersion: "2",
-    });
-    files["manifest.json"] = JSON.stringify({
-      "file-entries": { "content.json": {}, "metadata.json": {} },
-    });
-  } else {
-    function topic(n) {
-      return (
-        `<topic id="${stable(n.id)}" timestamp="${stamp}"${n.id === "TP-ROOT" ? ' structure-class="org.xmind.ui.logic.right"' : ""}>` +
-        element("title", topicTitle(n, language)) +
-        "<notes>" +
-        element("plain", topicNote(n, language)) +
-        "</notes><labels>" +
-        [n.kind, n.status].map((v) => element("label", v)).join("") +
-        "</labels>" +
-        (n.children.length
-          ? '<children><topics type="attached">' +
-            n.children.map(topic).join("") +
-            "</topics></children>"
-          : "") +
-        "</topic>"
-      );
-    }
+  const stamp = String(Date.parse(d.generated_at));
+  const view = assessmentView(
+    d,
+    "full",
+    d.project.targets.filter((t) => t.in_scope).map((t) => t.id),
+  );
+  const sheets = routingSheets(view, {
+    draftLabel: draft ? tr("草案（待确认）") + "  " : "",
+  });
+  function topic(n) {
+    return {
+      id: stable(n.id),
+      class: "topic",
+      title: topicTitle(n, language),
+      notes: { plain: { content: topicNote(n, language) } },
+      labels: [n.kind, n.status],
+      ...(n.children.length
+        ? { children: { attached: n.children.map(topic) } }
+        : {}),
+    };
+  }
+  sheets.push({
+    id: stable("sheet:" + d.project.artifact_id),
+    class: "sheet",
+    title: originalTitle(view.t, 0, 1),
+    rootTopic: topic(d.tree),
+  });
+  const files = format === "zen" ? zenFiles(sheets) : {};
+  if (format === "legacy") {
     files["content.xml"] =
       "<?xml version='1.0' encoding='utf-8'?>\n" +
-      `<xmap-content xmlns="urn:xmind:xmap:xmlns:content:2.0" version="2.0"><sheet id="${sheetId}" timestamp="${stamp}">` +
-      topic(d.tree) +
-      element("title", d.project.requirement + " " + tr("测试点")) +
-      "</sheet></xmap-content>";
+      '<xmap-content xmlns="urn:xmind:xmap:xmlns:content:2.0" version="2.0">' +
+      sheets.map((sheet) => legacySheet(sheet, stamp)).join("") +
+      "</xmap-content>";
     const created =
       new Date(d.generated_at).toISOString().slice(0, 19).replace("T", " ") +
       " UTC";
@@ -230,6 +209,7 @@ export async function validateDelivery(root, { draft = false } = {}) {
     content = format === "legacy" ? "content.xml" : "content.json",
     expected = await readZip(await renderXmind(d, format, { draft }));
   if (
+    (actual.file("content.xml") && actual.file("content.json")) ||
     !actual.file(content) ||
     !Buffer.from(await actual.file(content).async("nodebuffer")).equals(
       await expected.file(content).async("nodebuffer"),
@@ -278,7 +258,8 @@ function copySourceCache(source, destination) {
       to = path.join(destination, entry.name);
     if (entry.isDirectory()) copySourceCache(from, to);
     else if (entry.isFile()) fs.copyFileSync(from, to);
-    else throw new ValidationFailure(["unsupported source cache entry: " + from]);
+    else
+      throw new ValidationFailure(["unsupported source cache entry: " + from]);
   }
 }
 

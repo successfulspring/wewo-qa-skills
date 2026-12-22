@@ -1,7 +1,7 @@
 interface:
   display_name: "Wewo QA Case Executor"
-  short_description: "Run human Excel or Designer cases with execution evidence"
-  default_prompt: "Use $wewo-qa-case-executor to execute these human Excel or Designer cases with suitable browser or Computer Use tools, preserve their expected outcomes and source IDs, and report each result with original evidence."
+  short_description: "Assess existing tests, then run only confirmed assignments"
+  default_prompt: "Use $wewo-qa-case-executor to assess my XMind, Excel or reviewed Designer cases. Check any supplied PRD, clarify remaining questions, deliver the classified map and execution plan, and wait for my confirmation."
 
 policy:
   allow_implicit_invocation: true

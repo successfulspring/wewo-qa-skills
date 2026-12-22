@@ -671,6 +671,14 @@ export async function validateResults(
             unresolved.join(", "),
         );
     }
+    if (
+      profile?.approval &&
+      (r.attempts || ["passed", "failed", "flaky"].includes(status)) &&
+      !profile.approval.pairs.some(
+        (x) => x.case_id === c.id && x.target_id === r.target_id,
+      )
+    )
+      add("attempt outside confirmed scope");
     if (auto.feasibility === "manual") {
       if (status !== "not-run" || r.attempts !== 0)
         add("manual case must be not-run with zero attempts");

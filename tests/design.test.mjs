@@ -1334,6 +1334,30 @@ test("five-file delivery retains the authored tree in legacy and Zen XMind", asy
       text = await zip
         .file(format === "legacy" ? "content.xml" : "content.json")
         .async("string");
+    assert.ok(
+      text.indexOf("执行分流") >= 0 &&
+        text.indexOf("原始脑图") > text.indexOf("执行分流"),
+    );
+    assert.ok(!text.includes("待澄清与说明"));
+    for (const label of ["可自动化", "有条件自动化", "人工执行"])
+      assert.ok(text.includes(label));
+    if (format === "zen") {
+      const [route, original] = JSON.parse(text);
+      assert.deepEqual(
+        route.rootTopic.children.attached.map((n) => n.title),
+        ["可自动化", "有条件自动化", "人工执行"],
+      );
+      assert.equal(original.rootTopic.title, d.tree.title);
+      for (const c of d.cases)
+        for (const a of c.automation) {
+          const group =
+            route.rootTopic.children.attached[
+              ["automatable", "conditional", "manual"].indexOf(a.feasibility)
+            ];
+          assert.ok(JSON.stringify(group).includes(a.target_id));
+          assert.ok(JSON.stringify(group).includes(c.id));
+        }
+    }
     assert.ok(text.includes(d.tree.children[0].title));
     assert.ok(
       text.indexOf(d.tree.children[0].children[0].title) <
@@ -1374,6 +1398,15 @@ test("draft pending expectations remain non-executable and visibly labeled", asy
     d,
   );
   await assert.rejects(renderXmind(d));
+  const zen = await readZip(await renderXmind(d, "zen", { draft: true }));
+  const sheets = JSON.parse(await zen.file("content.json").async("string"));
+  assert.deepEqual(
+    sheets.map((s) => s.title),
+    ["执行分流", "待澄清与说明", "原始脑图"],
+  );
+  assert.ok(!JSON.stringify(sheets[0]).includes(leaf.id));
+  assert.ok(JSON.stringify(sheets[1]).includes(leaf.id));
+  assert.ok(JSON.stringify(sheets[1]).includes(q.description));
   const zip = await readZip(await renderXmind(d, "legacy", { draft: true }));
   assert.match(
     await zip.file("content.xml").async("string"),
@@ -1751,4 +1784,15 @@ test("inline business outcomes preserve the canonical design and reject ambiguou
   const invented = clone(d);
   invented.cases[0].steps[0].checks[0].define.trace_refs = ["SRC-001#made-up"];
   assert.throws(() => validateManifest(normalize(invented)));
+});
+
+test("unassessed Designer points stay on the review sheet", async () => {
+  const d = businessFixture();
+  const zip = await readZip(await renderXmind(d, "zen"));
+  const [route, review, original] = JSON.parse(
+    await zip.file("content.json").async("string"),
+  );
+  assert.equal(route.rootTopic.children, undefined);
+  assert.equal(review.rootTopic.children.attached[0].title, "待评估");
+  assert.equal(original.title, "原始脑图");
 });
